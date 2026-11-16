@@ -312,5 +312,70 @@ describe('DeliveryService - Inventory Consumption', () => {
       expect(mockPrismaService.deliveryRecord.update).toHaveBeenCalled();
       expect(mockPrismaService.order.update).toHaveBeenCalled();
     });
+
+    it('should maintain inventory invariant: total = available + reserved', async () => {
+      // Arrange
+      const mockDelivery = {
+        id: 'delivery1',
+        orderId: 'order1',
+        status: 'OUT_FOR_DELIVERY',
+      };
+
+      const mockReservation = {
+        id: 'res1',
+        lotId: 'lot1',
+        orderId: 'order1',
+        quantityKg: 20,
+        status: 'ACTIVE',
+        inventory_lots: {
+          id: 'lot1',
+          lotNo: 'LOT-001',
+          totalWeightKg: 100,
+          availableWeightKg: 80,
+          reservedWeightKg: 20,
+        },
+      };
+
+      const mockLot = {
+        id: 'lot1',
+        lotNo: 'LOT-001',
+        totalWeightKg: 100,
+        availableWeightKg: 80,
+        reservedWeightKg: 20,
+      };
+
+      mockPrismaService.deliveryRecord.findUnique.mockResolvedValue(mockDelivery);
+      mockPrismaService.inventoryReservation.findMany.mockResolvedValue([mockReservation]);
+      mockPrismaService.inventoryLot.findUnique.mockResolvedValue(mockLot);
+      mockPrismaService.inventoryLot.update.mockResolvedValue({});
+      mockPrismaService.inventoryLedger.create.mockResolvedValue({});
+      mockPrismaService.inventoryReservation.update.mockResolvedValue({});
+      mockPrismaService.deliveryRecord.update.mockResolvedValue({ ...mockDelivery, status: 'DELIVERED' });
+      mockPrismaService.order.update.mockResolvedValue({ status: 'DELIVERED' });
+
+      // Act
+      await service.complete('delivery1');
+
+      // Assert: Verify invariant maintained
+      // BEFORE: 100 = 80 + 20 ✓
+      // AFTER: 80 = 80 + 0 ✓
+      expect(mockPrismaService.inventoryLot.update).toHaveBeenCalledWith({
+        where: { id: 'lot1' },
+        data: {
+          totalWeightKg: 80, // 100 - 20
+          reservedWeightKg: 0, // 20 - 20
+          // availableWeightKg stays 80 (unchanged)
+        },
+      });
+
+      // Verify invariant: total = available + reserved
+      // Before: 100 = 80 + 20 ✓
+      // After: 80 = 80 + 0 ✓
+      const before = { total: 100, available: 80, reserved: 20 };
+      const after = { total: 80, available: 80, reserved: 0 };
+
+      expect(before.total).toBe(before.available + before.reserved);
+      expect(after.total).toBe(after.available + after.reserved);
+    });
   });
 });

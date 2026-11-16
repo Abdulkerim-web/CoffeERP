@@ -120,12 +120,14 @@ export class DeliveryService {
       }
 
       // Deduct physical inventory
+      // Invariant: totalWeightKg = availableWeightKg + reservedWeightKg
+      // When consuming reservation: total↓, reserved↓, available unchanged
       await tx.inventoryLot.update({
         where: { id: reservation.lotId },
         data: {
           totalWeightKg: newTotalWeight,
           reservedWeightKg: newReservedWeight,
-          // availableWeightKg remains unchanged (it's totalWeight - reserved)
+          // availableWeightKg does NOT change - we're consuming reserved, not available
         },
       });
 
