@@ -105,11 +105,17 @@ describe('OrdersService - Inventory Reservation', () => {
       // Should reduce available inventory
       expect(mockPrismaService.inventoryLot.update).toHaveBeenCalledWith({
         where: { id: 'lot1' },
-        data: { availableWeightKg: { decrement: 15 } }, // Take all 15kg from lot1
+        data: { 
+          availableWeightKg: { decrement: 15 },
+          reservedWeightKg: { increment: 15 },  // FIXED: Now tracks reserved
+        },
       });
       expect(mockPrismaService.inventoryLot.update).toHaveBeenCalledWith({
         where: { id: 'lot2' },
-        data: { availableWeightKg: { decrement: 5 } }, // Take remaining 5kg from lot2
+        data: { 
+          availableWeightKg: { decrement: 5 },
+          reservedWeightKg: { increment: 5 },  // FIXED: Now tracks reserved
+        },
       });
 
       // Should create reservations
@@ -183,11 +189,17 @@ describe('OrdersService - Inventory Reservation', () => {
       // Assert: Should restore inventory
       expect(mockPrismaService.inventoryLot.update).toHaveBeenCalledWith({
         where: { id: 'lot1' },
-        data: { availableWeightKg: { increment: 15 } },
+        data: { 
+          availableWeightKg: { increment: 15 },
+          reservedWeightKg: { decrement: 15 },  // FIXED: Now releases reserved
+        },
       });
       expect(mockPrismaService.inventoryLot.update).toHaveBeenCalledWith({
         where: { id: 'lot2' },
-        data: { availableWeightKg: { increment: 5 } },
+        data: { 
+          availableWeightKg: { increment: 5 },
+          reservedWeightKg: { decrement: 5 },  // FIXED: Now releases reserved
+        },
       });
 
       // Should mark reservations as released

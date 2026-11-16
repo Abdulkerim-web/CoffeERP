@@ -97,11 +97,24 @@ export class OrdersService {
     const order = await this.findOne(id);
     const checks = await Promise.all(
       (order.order_line_items || []).map(async (item: any) => {
+        // FIXED: Check PACKED inventory (same as reservation)
+        // Previously checked ROASTED which was inconsistent
         const lots = await this.prisma.inventoryLot.findMany({
-          where: { originId: item.originId, roastLevel: item.roastLevel, isActive: true, type: 'ROASTED' },
+          where: { 
+            originId: item.originId, 
+            roastLevel: item.roastLevel, 
+            isActive: true, 
+            type: 'PACKED'  // FIXED: Must match reservation type
+          },
         });
         const available = lots.reduce((s, l) => s + l.availableWeightKg, 0);
-        return { origin: item.originId, roastLevel: item.roastLevel, required: item.weightKg, available, feasible: available >= item.weightKg };
+        return { 
+          origin: item.originId, 
+          roastLevel: item.roastLevel, 
+          required: item.weightKg, 
+          available, 
+          feasible: available >= item.weightKg 
+        };
       }),
     );
     return { orderId: id, orderNo: order.orderNo, checks, allFeasible: checks.every((c: any) => c.feasible) };
@@ -147,12 +160,15 @@ export class OrdersService {
 
   /**
    * Reserve inventory for an order using FIFO allocation
+   * FIXED: Now properly maintains inventory invariant:
+   *   totalWeightKg = availableWeightKg + reservedWeightKg
    */
   private async reserveInventoryForOrder(order: any, tx: any) {
     for (const lineItem of order.order_line_items) {
       const requiredKg = lineItem.weightKg;
       
       // Find available lots using FIFO (oldest first)
+      // Note: Currently reserves PACKED inventory - this will be made product-aware
       const lots = await tx.inventoryLot.findMany({
         where: {
           originId: lineItem.originId,
@@ -180,10 +196,14 @@ export class OrdersService {
           status: 'ACTIVE',
         });
 
-        // Reduce available inventory (reserved inventory not available for other orders)
+        // FIXED: Update both availableWeightKg AND reservedWeightKg
+        // This maintains the invariant: total = available + reserved
         await tx.inventoryLot.update({
           where: { id: lot.id },
-          data: { availableWeightKg: { decrement: reserveQty } },
+          data: { 
+            availableWeightKg: { decrement: reserveQty },
+            reservedWeightKg: { increment: reserveQty },  // ADDED: Track reserved
+          },
         });
 
         remaining -= reserveQty;
@@ -205,6 +225,7 @@ export class OrdersService {
 
   /**
    * Release inventory reservations (when order is cancelled)
+   * FIXED: Now properly maintains inventory invariant by restoring both fields
    */
   private async releaseInventoryReservations(orderId: string, tx: any) {
     const reservations = await tx.inventoryReservation.findMany({
@@ -212,10 +233,14 @@ export class OrdersService {
     });
 
     for (const reservation of reservations) {
-      // Restore available inventory
+      // FIXED: Restore both availableWeightKg AND reservedWeightKg
+      // This maintains the invariant: total = available + reserved
       await tx.inventoryLot.update({
         where: { id: reservation.lotId },
-        data: { availableWeightKg: { increment: reservation.quantityKg } },
+        data: { 
+          availableWeightKg: { increment: reservation.quantityKg },
+          reservedWeightKg: { decrement: reservation.quantityKg },  // ADDED: Release reserved
+        },
       });
 
       // Mark reservation as released
