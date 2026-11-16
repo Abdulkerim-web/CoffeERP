@@ -106,27 +106,58 @@ export class PackagingService {
 
     return this.prisma.$transaction(async (tx) => {
       // 1. Deduct roasted coffee inventory
+      // PHASE 2 FIX: Packaging consumes UNRESERVED roasted coffee
+      // Unlike roasting (which consumes reserved GREEN), packaging gets ROASTED from 
+      // the roasting batch output, which is not reserved until it becomes PACKED
       const requiredWeight = job.totalWeightKg;
-      const newAvailable = roastedLot.availableWeightKg - requiredWeight;
 
-      if (newAvailable < 0) {
+      // Verify sufficient physical inventory
+      if (roastedLot.totalWeightKg < requiredWeight) {
         throw new BadRequestException(
-          `Insufficient roasted coffee in lot ${roastedLot.lotNo}. Available: ${roastedLot.availableWeightKg} kg, Required: ${requiredWeight} kg`
+          `Insufficient roasted coffee in lot ${roastedLot.lotNo}. ` +
+          `Total: ${roastedLot.totalWeightKg} kg, Required: ${requiredWeight} kg`
         );
       }
 
+      // Verify sufficient available inventory (not reserved for other operations)
+      if (roastedLot.availableWeightKg < requiredWeight) {
+        throw new BadRequestException(
+          `Insufficient available roasted coffee in lot ${roastedLot.lotNo}. ` +
+          `Available: ${roastedLot.availableWeightKg} kg, Required: ${requiredWeight} kg. ` +
+          `Some inventory may be reserved for other packing jobs or customer orders.`
+        );
+      }
+
+      // PHASE 2 FIX: Consume physical AND available inventory
+      // Note: Packaging uses UNRESERVED inventory, unlike roasting which uses RESERVED
       await tx.inventoryLot.update({
         where: { id: roastedLot.id },
-        data: { availableWeightKg: newAvailable },
+        data: { 
+          totalWeightKg: { decrement: requiredWeight },      // Physical consumption
+          availableWeightKg: { decrement: requiredWeight },  // Available consumption
+          // reservedWeightKg NOT MODIFIED - input is not reserved for packaging
+        },
       });
 
-      // Create ledger entry for roasted coffee deduction
+      // Get updated lot to record correct physical balance in ledger
+      const updatedInput = await tx.inventoryLot.findUnique({
+        where: { id: roastedLot.id },
+        select: { totalWeightKg: true },
+      });
+
+      if (!updatedInput) {
+        throw new BadRequestException(
+          `Inventory lot ${roastedLot.lotNo} not found after update. Transaction aborted.`
+        );
+      }
+
+      // PHASE 2 FIX: Ledger balanceAfter must reflect physical inventory (totalWeightKg)
       await tx.inventoryLedger.create({
         data: {
           lotId: roastedLot.id,
           type: 'OUT',
           quantity: requiredWeight,
-          balanceAfter: newAvailable,
+          balanceAfter: updatedInput.totalWeightKg,  // FIXED: Physical balance, not available
           reference: `Packing Job: ${job.jobNo}`,
           notes: `Roasted coffee consumed in packaging. Package: ${job.package_sizes.name}, Quantity: ${job.quantity} units`,
         },
