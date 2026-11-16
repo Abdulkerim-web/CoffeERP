@@ -21,6 +21,10 @@ describe('DeliveryService - Inventory Consumption', () => {
         findMany: jest.fn(),
         update: jest.fn(),
       },
+      inventoryLot: {
+        findUnique: jest.fn(),
+        update: jest.fn(),
+      },
       inventoryLedger: {
         create: jest.fn(),
       },
@@ -43,7 +47,7 @@ describe('DeliveryService - Inventory Consumption', () => {
   });
 
   describe('complete()', () => {
-    it('should consume reserved inventory and update statuses', async () => {
+    it('should consume reserved inventory, deduct physical stock, and update statuses', async () => {
       // Arrange
       const deliveryId = 'delivery1';
       const orderId = 'order1';
@@ -62,6 +66,13 @@ describe('DeliveryService - Inventory Consumption', () => {
           orderId,
           quantityKg: 15,
           status: 'ACTIVE',
+          inventory_lots: {
+            id: 'lot1',
+            lotNo: 'LOT-001',
+            totalWeightKg: 100,
+            availableWeightKg: 85,
+            reservedWeightKg: 15,
+          },
         },
         {
           id: 'res2',
@@ -69,11 +80,27 @@ describe('DeliveryService - Inventory Consumption', () => {
           orderId,
           quantityKg: 5,
           status: 'ACTIVE',
+          inventory_lots: {
+            id: 'lot2',
+            lotNo: 'LOT-002',
+            totalWeightKg: 50,
+            availableWeightKg: 45,
+            reservedWeightKg: 5,
+          },
         },
+      ];
+
+      const mockLots = [
+        { id: 'lot1', lotNo: 'LOT-001', totalWeightKg: 100, reservedWeightKg: 15 },
+        { id: 'lot2', lotNo: 'LOT-002', totalWeightKg: 50, reservedWeightKg: 5 },
       ];
 
       mockPrismaService.deliveryRecord.findUnique.mockResolvedValue(mockDelivery);
       mockPrismaService.inventoryReservation.findMany.mockResolvedValue(mockReservations);
+      mockPrismaService.inventoryLot.findUnique
+        .mockResolvedValueOnce(mockLots[0])
+        .mockResolvedValueOnce(mockLots[1]);
+      mockPrismaService.inventoryLot.update.mockResolvedValue({});
       mockPrismaService.inventoryLedger.create.mockResolvedValue({});
       mockPrismaService.inventoryReservation.update.mockResolvedValue({});
       mockPrismaService.deliveryRecord.update.mockResolvedValue({
@@ -86,24 +113,43 @@ describe('DeliveryService - Inventory Consumption', () => {
       // Act
       const result = await service.complete(deliveryId, 'Delivered successfully');
 
-      // Assert: Should create ledger entries for each reservation
+      // Assert: Should deduct physical inventory
+      expect(mockPrismaService.inventoryLot.update).toHaveBeenCalledTimes(2);
+      expect(mockPrismaService.inventoryLot.update).toHaveBeenCalledWith({
+        where: { id: 'lot1' },
+        data: {
+          totalWeightKg: 85, // 100 - 15
+          reservedWeightKg: 0, // 15 - 15
+        },
+      });
+      expect(mockPrismaService.inventoryLot.update).toHaveBeenCalledWith({
+        where: { id: 'lot2' },
+        data: {
+          totalWeightKg: 45, // 50 - 5
+          reservedWeightKg: 0, // 5 - 5
+        },
+      });
+
+      // Should create ledger entries with CORRECT field names
       expect(mockPrismaService.inventoryLedger.create).toHaveBeenCalledTimes(2);
       expect(mockPrismaService.inventoryLedger.create).toHaveBeenCalledWith({
         data: {
           lotId: 'lot1',
-          transactionType: 'OUT',
-          quantityKg: 15,
+          type: 'OUT', // CORRECT field name
+          quantity: 15, // CORRECT field name
+          balanceAfter: 85, // CORRECT: must calculate
           reference: `Order Delivery - ${orderId}`,
-          performedById: null,
+          notes: `Consumed reserved inventory for order`,
         },
       });
       expect(mockPrismaService.inventoryLedger.create).toHaveBeenCalledWith({
         data: {
           lotId: 'lot2',
-          transactionType: 'OUT',
-          quantityKg: 5,
+          type: 'OUT',
+          quantity: 5,
+          balanceAfter: 45,
           reference: `Order Delivery - ${orderId}`,
-          performedById: null,
+          notes: `Consumed reserved inventory for order`,
         },
       });
 
@@ -138,6 +184,105 @@ describe('DeliveryService - Inventory Consumption', () => {
       // Act & Assert
       await expect(service.complete('invalid-id')).rejects.toThrow(NotFoundException);
       await expect(service.complete('invalid-id')).rejects.toThrow('Delivery not found');
+    });
+
+    it('should throw error when inventory lot not found', async () => {
+      // Arrange
+      const mockDelivery = {
+        id: 'delivery1',
+        orderId: 'order1',
+        status: 'OUT_FOR_DELIVERY',
+      };
+
+      const mockReservations = [
+        {
+          id: 'res1',
+          lotId: 'lot1',
+          orderId: 'order1',
+          quantityKg: 15,
+          status: 'ACTIVE',
+          inventory_lots: { id: 'lot1' },
+        },
+      ];
+
+      mockPrismaService.deliveryRecord.findUnique.mockResolvedValue(mockDelivery);
+      mockPrismaService.inventoryReservation.findMany.mockResolvedValue(mockReservations);
+      mockPrismaService.inventoryLot.findUnique.mockResolvedValue(null); // Lot not found
+
+      // Act & Assert
+      await expect(service.complete('delivery1')).rejects.toThrow('Inventory lot lot1 not found');
+    });
+
+    it('should throw error when insufficient total inventory', async () => {
+      // Arrange
+      const mockDelivery = {
+        id: 'delivery1',
+        orderId: 'order1',
+        status: 'OUT_FOR_DELIVERY',
+      };
+
+      const mockReservations = [
+        {
+          id: 'res1',
+          lotId: 'lot1',
+          orderId: 'order1',
+          quantityKg: 100,
+          status: 'ACTIVE',
+          inventory_lots: { id: 'lot1', lotNo: 'LOT-001' },
+        },
+      ];
+
+      const mockLot = {
+        id: 'lot1',
+        lotNo: 'LOT-001',
+        totalWeightKg: 50, // Less than required 100
+        reservedWeightKg: 100,
+      };
+
+      mockPrismaService.deliveryRecord.findUnique.mockResolvedValue(mockDelivery);
+      mockPrismaService.inventoryReservation.findMany.mockResolvedValue(mockReservations);
+      mockPrismaService.inventoryLot.findUnique.mockResolvedValue(mockLot);
+
+      // Act & Assert
+      await expect(service.complete('delivery1')).rejects.toThrow(
+        'Insufficient inventory in lot LOT-001. Required: 100kg, Available: 50kg',
+      );
+    });
+
+    it('should throw error when insufficient reserved inventory', async () => {
+      // Arrange
+      const mockDelivery = {
+        id: 'delivery1',
+        orderId: 'order1',
+        status: 'OUT_FOR_DELIVERY',
+      };
+
+      const mockReservations = [
+        {
+          id: 'res1',
+          lotId: 'lot1',
+          orderId: 'order1',
+          quantityKg: 100,
+          status: 'ACTIVE',
+          inventory_lots: { id: 'lot1', lotNo: 'LOT-001' },
+        },
+      ];
+
+      const mockLot = {
+        id: 'lot1',
+        lotNo: 'LOT-001',
+        totalWeightKg: 150,
+        reservedWeightKg: 50, // Less than required 100
+      };
+
+      mockPrismaService.deliveryRecord.findUnique.mockResolvedValue(mockDelivery);
+      mockPrismaService.inventoryReservation.findMany.mockResolvedValue(mockReservations);
+      mockPrismaService.inventoryLot.findUnique.mockResolvedValue(mockLot);
+
+      // Act & Assert
+      await expect(service.complete('delivery1')).rejects.toThrow(
+        'Insufficient reserved inventory in lot LOT-001. Required: 100kg, Reserved: 50kg',
+      );
     });
 
     it('should handle delivery with no active reservations', async () => {

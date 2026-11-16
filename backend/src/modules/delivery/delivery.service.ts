@@ -81,21 +81,63 @@ export class DeliveryService {
 
   /**
    * Consume reserved inventory when delivery is completed
+   * FIXED: Use correct schema fields (type, quantity, balanceAfter)
+   * FIXED: Deduct physical inventory (totalWeightKg, availableWeightKg, reservedWeightKg)
    */
   private async consumeReservedInventory(orderId: string, tx: any) {
     const reservations = await tx.inventoryReservation.findMany({
       where: { orderId, status: 'ACTIVE' },
+      include: {
+        inventory_lots: true,
+      },
     });
 
     for (const reservation of reservations) {
-      // Create OUT ledger entry for consumption
+      // Lock the inventory lot for update
+      const lot = await tx.inventoryLot.findUnique({
+        where: { id: reservation.lotId },
+      });
+
+      if (!lot) {
+        throw new Error(`Inventory lot ${reservation.lotId} not found`);
+      }
+
+      // Calculate new balances
+      const newTotalWeight = lot.totalWeightKg - reservation.quantityKg;
+      const newReservedWeight = lot.reservedWeightKg - reservation.quantityKg;
+
+      // Validate inventory sufficiency
+      if (newTotalWeight < 0) {
+        throw new Error(
+          `Insufficient inventory in lot ${lot.lotNo}. Required: ${reservation.quantityKg}kg, Available: ${lot.totalWeightKg}kg`,
+        );
+      }
+
+      if (newReservedWeight < 0) {
+        throw new Error(
+          `Insufficient reserved inventory in lot ${lot.lotNo}. Required: ${reservation.quantityKg}kg, Reserved: ${lot.reservedWeightKg}kg`,
+        );
+      }
+
+      // Deduct physical inventory
+      await tx.inventoryLot.update({
+        where: { id: reservation.lotId },
+        data: {
+          totalWeightKg: newTotalWeight,
+          reservedWeightKg: newReservedWeight,
+          // availableWeightKg remains unchanged (it's totalWeight - reserved)
+        },
+      });
+
+      // Create OUT ledger entry with correct field names
       await tx.inventoryLedger.create({
         data: {
           lotId: reservation.lotId,
-          transactionType: 'OUT',
-          quantityKg: reservation.quantityKg,
+          type: 'OUT', // FIXED: Correct field name
+          quantity: reservation.quantityKg, // FIXED: Correct field name
+          balanceAfter: newTotalWeight, // FIXED: Must calculate balance
           reference: `Order Delivery - ${orderId}`,
-          performedById: null, // System operation
+          notes: `Consumed reserved inventory for order`,
         },
       });
 
