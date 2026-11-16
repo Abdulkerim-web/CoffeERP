@@ -1,0 +1,62 @@
+# Dependencies
+**/node_modules/
+**/dist/
+**/build/
+
+# Environment variables
+**/.env
+**/.env.local
+**/.env.production
+**/.env.*.local
+
+# Logs
+**/*.log
+**/npm-debug.log*
+**/yarn-debug.log*
+**/yarn-error.log*
+**/lerna-debug.log*
+**/pnpm-debug.log*
+
+# OS files
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*~
+
+# IDE
+.vscode/
+.idea/
+*.iml
+*.sublime-*
+
+# Testing
+**/coverage/
+**/.nyc_output/
+
+# Build artifacts
+**/tmp/
+**/temp/
+
+# Database
+**/*.db
+**/*.sqlite
+**/*.sqlite3
+
+# Reports (keep structure, ignore generated files)
+backend/reports/*.pdf
+backend/reports/*.xlsx
+backend/reports/*.csv
+
+# Prisma
+**/prisma/.env
+
+# Mobile
+mobile/android/app/build/
+mobile/ios/Pods/
+mobile/.expo/
+mobile/.expo-shared/
+
+# Misc
+.cache/
+*.tsbuildinfo
