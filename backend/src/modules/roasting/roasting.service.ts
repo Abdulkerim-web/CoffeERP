@@ -104,23 +104,53 @@ export class RoastingService {
         if (remainingToDeduct <= 0) break;
 
         const lot = jobLot.inventory_lots;
-        const deductQty = Math.min(remainingToDeduct, jobLot.quantityKg, lot.availableWeightKg);
+        
+        // PHASE 2 FIX: Calculate consumption quantity
+        // Use the minimum of: remaining needed, originally allocated, and currently reserved
+        const deductQty = Math.min(
+          remainingToDeduct, 
+          jobLot.quantityKg,
+          lot.reservedWeightKg  // FIXED: Check reserved, not available
+        );
 
         if (deductQty > 0) {
-          // Update inventory lot available weight
-          const newAvailable = lot.availableWeightKg - deductQty;
+          // Verify this lot has sufficient reserved inventory
+          if (lot.reservedWeightKg < deductQty) {
+            throw new BadRequestException(
+              `Lot ${lot.lotNo} has insufficient reserved inventory. Reserved: ${lot.reservedWeightKg} kg, Needed: ${deductQty} kg. Cannot complete batch.`
+            );
+          }
+
+          // PHASE 2 FIX: Consume physical AND reserved inventory
+          // Do NOT touch availableWeightKg - it was already decremented during reservation (Phase 1)
           await tx.inventoryLot.update({
             where: { id: lot.id },
-            data: { availableWeightKg: newAvailable },
+            data: { 
+              totalWeightKg: { decrement: deductQty },      // Physical consumption
+              reservedWeightKg: { decrement: deductQty },   // Reservation consumption
+              // availableWeightKg NOT MODIFIED - already decremented at reservation
+            },
           });
 
-          // Create inventory ledger entry for deduction
+          // Get updated lot to record correct physical balance in ledger
+          const updatedLot = await tx.inventoryLot.findUnique({
+            where: { id: lot.id },
+            select: { totalWeightKg: true },
+          });
+
+          if (!updatedLot) {
+            throw new BadRequestException(
+              `Inventory lot ${lot.lotNo} not found after update. Transaction aborted.`
+            );
+          }
+
+          // PHASE 2 FIX: Ledger balanceAfter must reflect physical inventory (totalWeightKg)
           await tx.inventoryLedger.create({
             data: {
               lotId: lot.id,
               type: 'OUT',
               quantity: deductQty,
-              balanceAfter: newAvailable,
+              balanceAfter: updatedLot.totalWeightKg,  // FIXED: Physical balance, not available
               reference: `Roasting Batch: ${batch.batchNo}`,
               notes: `Green coffee consumed in roasting. Origin: ${lot.coffee_origins.name}, Roast: ${batch.roastLevel}`,
             },
@@ -140,7 +170,8 @@ export class RoastingService {
       // Verify all input was deducted
       if (remainingToDeduct > 0.01) { // Allow small floating point tolerance
         throw new BadRequestException(
-          `Insufficient green coffee inventory. Still need ${remainingToDeduct.toFixed(2)} kg. Please check lot availability.`
+          `Insufficient reserved green coffee inventory. Still need ${remainingToDeduct.toFixed(2)} kg. ` +
+          `This may indicate the roasting job allocation is incomplete or inventory has been over-allocated.`
         );
       }
 
