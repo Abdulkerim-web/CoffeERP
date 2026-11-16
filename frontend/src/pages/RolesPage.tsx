@@ -11,7 +11,8 @@ const ROLES = [
   { key:'VIEWER',          label:'Viewer',        icon:'👁️', color:'#6b7280', bg:'rgba(107,114,128,0.1)', permissions:['Read-only on all modules','Cannot create or edit records','Cannot approve anything','No financial data access','Reports view only'] },
 ];
 
-const MODULES = ['Auth & Sessions','User Management','Suppliers','Procurement','Inventory','Quality Control','Processing','Roasting','Packaging','Orders & Sales','Delivery','Finance & Payments','HR & Payroll','Reports','System Settings'];
+const MODULES = ['Auth & Sessions','User Management','Suppliers','Procurement','Inventory','Quality Control','Roasting','Packaging','Orders & Sales','Delivery','Finance & Payments','HR & Payroll','Reports','System Settings'];
+// NOTE: 'Processing' module REMOVED - deprecated in Phase 2C (green coffee processing characteristics, not production operation)
 const PERM_MATRIX: Record<string,Record<string,string>> = {
   'Auth & Sessions':     { ADMIN:'full', MANAGER:'full', ACCOUNTANT:'full', ROASTER:'full', WAREHOUSE_STAFF:'full', HR_STAFF:'full', VIEWER:'full' },
   'User Management':     { ADMIN:'full', MANAGER:'read', ACCOUNTANT:'none', ROASTER:'none', WAREHOUSE_STAFF:'none', HR_STAFF:'read', VIEWER:'none' },
@@ -19,7 +20,7 @@ const PERM_MATRIX: Record<string,Record<string,string>> = {
   'Procurement':         { ADMIN:'full', MANAGER:'full', ACCOUNTANT:'read', ROASTER:'none', WAREHOUSE_STAFF:'read', HR_STAFF:'none', VIEWER:'read' },
   'Inventory':           { ADMIN:'full', MANAGER:'full', ACCOUNTANT:'read', ROASTER:'full', WAREHOUSE_STAFF:'full', HR_STAFF:'none', VIEWER:'read' },
   'Quality Control':     { ADMIN:'full', MANAGER:'full', ACCOUNTANT:'none', ROASTER:'full', WAREHOUSE_STAFF:'full', HR_STAFF:'none', VIEWER:'read' },
-  'Processing':          { ADMIN:'full', MANAGER:'full', ACCOUNTANT:'none', ROASTER:'full', WAREHOUSE_STAFF:'read', HR_STAFF:'none', VIEWER:'read' },
+  // 'Processing':       REMOVED - deprecated module (Phase 2C)
   'Roasting':            { ADMIN:'full', MANAGER:'full', ACCOUNTANT:'none', ROASTER:'full', WAREHOUSE_STAFF:'none', HR_STAFF:'none', VIEWER:'read' },
   'Packaging':           { ADMIN:'full', MANAGER:'full', ACCOUNTANT:'none', ROASTER:'full', WAREHOUSE_STAFF:'full', HR_STAFF:'none', VIEWER:'read' },
   'Orders & Sales':      { ADMIN:'full', MANAGER:'full', ACCOUNTANT:'read', ROASTER:'none', WAREHOUSE_STAFF:'none', HR_STAFF:'none', VIEWER:'read' },

@@ -24,7 +24,7 @@ const NAV = [
   {
     section: 'PRODUCTION',
     links: [
-      { to: '/processing',    icon: '🌿', label: 'Processing' },
+      // { to: '/processing',    icon: '🌿', label: 'Processing' },  // DEPRECATED: Phase 2C
       { to: '/roasting',      icon: '🔥', label: 'Roasting' },
       { to: '/packaging',     icon: '📦', label: 'Packaging' },
       { to: '/yield-loss',    icon: '📉', label: 'Yield Loss' },
@@ -99,7 +99,7 @@ function getTitle(pathname: string) {
     '/ai-assistant': '🤖 AI Assistant',
     '/machines':     'Machines & Equipment',
     '/roasting':     'Roasting Jobs',
-    '/processing':   'Green Coffee Processing',
+    // '/processing':   'Green Coffee Processing',  // DEPRECATED: Phase 2C
     '/packaging':    'Packing Jobs',
     '/delivery':     'Delivery Management',
     '/banking':      'Banking & Transactions',

@@ -59,7 +59,7 @@ export class FarmsService {
       include: {
         coffee_origins: true,
         receiving_records: { include: { purchase_orders: { include: { suppliers: true } } } },
-        processing_batches_processing_batches_inventoryLotIdToinventory_lots: { orderBy: { createdAt: 'desc' }, take: 3 },
+        // processing_batches_processing_batches_inventoryLotIdToinventory_lots: REMOVED - processing deprecated (Phase 2C)
         roasting_jobs: { orderBy: { createdAt: 'desc' }, take: 3, include: { coffee_origins: true } },
       },
     });

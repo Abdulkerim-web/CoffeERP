@@ -44,7 +44,8 @@ export default function YieldLossPage() {
   const [summary, setSummary] = useState<any>(null);
   const [trend,   setTrend]   = useState<any[]>([]);
   const [loading, setLoad]    = useState(true);
-  const [tab,     setTab]     = useState<'overview'|'processing'|'roasting'|'trend'>('overview');
+  const [tab,     setTab]     = useState<'overview'|'roasting'|'trend'>('overview');
+  // NOTE: 'processing' tab REMOVED - module deprecated in Phase 2C
 
   useEffect(() => { load(); }, []);
 
@@ -85,7 +86,7 @@ export default function YieldLossPage() {
         <div>
           <h1 style={{ fontSize:'1.5rem', fontWeight:800, color:'var(--text-primary)', margin:0 }}>📉 Yield Loss Tracking</h1>
           <p style={{ color:'var(--text-muted)', fontSize:'0.85rem', margin:'4px 0 0' }}>
-            Cross-module yield analysis · Processing → Roasting → Packaging
+            Production yield analysis · Roasting → Packaging
           </p>
         </div>
         <button onClick={load} style={{ padding:'8px 18px', borderRadius:10, border:'1px solid rgba(255,255,255,.1)', background:'rgba(255,255,255,.04)', color:'var(--text-secondary)', fontSize:13, fontWeight:700, cursor:'pointer' }}>
@@ -99,9 +100,9 @@ export default function YieldLossPage() {
         </div>
       ) : (
         <>
-          {/* KPI Gauge Cards */}
+          {/* KPI Gauge Cards - Processing removed */}
           <div style={{ display:'grid', gridTemplateColumns:'repeat(auto-fit,minmax(170px,1fr))', gap:12 }}>
-            <GaugeCard label="Processing Avg Yield" value={s?.processing?.avgYieldPct ?? 0} target={85} unit="%" color="#8b5cf6" icon="🌿"/>
+            {/* <GaugeCard label="Processing Avg Yield" .../> REMOVED - module deprecated */}
             <GaugeCard label="Roasting Avg Yield"   value={s?.roasting?.avgYieldPct ?? 0}   target={82} unit="%" color="#f97316" icon="🔥"/>
             <GaugeCard label="Packaging Yield"      value={s?.packaging?.yieldPct ?? 0}      target={97} unit="%" color="#06b6d4" icon="📦"/>
             <div className="card" style={{ padding:'1.2rem', textAlign:'center', borderTop:'3px solid #ef4444' }}>
@@ -112,59 +113,43 @@ export default function YieldLossPage() {
             </div>
           </div>
 
-          {/* Tabs */}
+          {/* Tabs - Processing tab removed */}
           <div style={{ display:'flex', gap:4, background:'rgba(255,255,255,.04)', padding:4, borderRadius:10, width:'fit-content', border:'1px solid rgba(255,255,255,.07)' }}>
-            {(['overview','processing','roasting','trend'] as const).map(t => (
+            {(['overview','roasting','trend'] as const).map(t => (
               <button key={t} onClick={()=>setTab(t)}
                 style={{ padding:'7px 18px', borderRadius:7, border:'none', fontWeight:700, fontSize:12, cursor:'pointer', textTransform:'capitalize',
                   background:tab===t?'rgba(99,102,241,.25)':'transparent', color:tab===t?'#a5b4fc':'var(--text-muted)' }}>
-                {t === 'overview' ? '📊 Overview' : t === 'processing' ? '🌿 Processing' : t === 'roasting' ? '🔥 Roasting' : '📈 Trend'}
+                {t === 'overview' ? '📊 Overview' : t === 'roasting' ? '🔥 Roasting' : '📈 Trend'}
               </button>
             ))}
           </div>
 
-          {/* OVERVIEW TAB */}
+          {/* OVERVIEW TAB - Processing removed */}
           {tab === 'overview' && (
             <div style={{ display:'flex', flexDirection:'column', gap:16 }}>
-              {/* Stage comparison chart */}
+              {/* Stage comparison chart - Processing removed */}
               <div className="card" style={{ padding:'1.2rem' }}>
                 <div style={{ fontWeight:800, color:'var(--text-primary)', marginBottom:16, fontSize:'0.95rem' }}>📊 Yield % by Production Stage</div>
                 <ResponsiveContainer width="100%" height={200}>
                   <BarChart data={[
-                    { stage:'Processing', yield: parseFloat(fmt(s?.processing?.avgYieldPct ?? 0)), target:85, fill:'#8b5cf6' },
                     { stage:'Roasting',   yield: parseFloat(fmt(s?.roasting?.avgYieldPct ?? 0)),   target:82, fill:'#f97316' },
                     { stage:'Packaging',  yield: parseFloat(fmt(s?.packaging?.yieldPct ?? 0)),      target:97, fill:'#06b6d4' },
-                  ]} barSize={48}>
+                  ]} barSize={60}>
                     <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.05)"/>
                     <XAxis dataKey="stage" tick={{ fill:'#8b92b2', fontSize:12 }}/>
                     <YAxis domain={[0,100]} tick={{ fill:'#8b92b2', fontSize:11 }} unit="%"/>
                     <Tooltip content={<ChartTip/>}/>
                     <Bar dataKey="yield" name="Actual Yield %" radius={[6,6,0,0]}>
-                      {[{fill:'#8b5cf6'},{fill:'#f97316'},{fill:'#06b6d4'}].map((e,i) => <Cell key={i} fill={e.fill}/>)}
+                      {[{fill:'#f97316'},{fill:'#06b6d4'}].map((e,i) => <Cell key={i} fill={e.fill}/>)}
                     </Bar>
                     <Bar dataKey="target" name="Target %" fill="rgba(255,255,255,0.1)" radius={[4,4,0,0]}/>
                   </BarChart>
                 </ResponsiveContainer>
               </div>
 
-              {/* Stage detail cards */}
+              {/* Stage detail cards - Processing removed */}
               <div style={{ display:'grid', gridTemplateColumns:'repeat(auto-fit,minmax(220px,1fr))', gap:12 }}>
-                {/* Processing */}
-                <div className="card" style={{ padding:'1.2rem', borderLeft:'4px solid #8b5cf6' }}>
-                  <div style={{ fontWeight:800, color:'#8b5cf6', marginBottom:12, display:'flex', alignItems:'center', gap:8 }}>🌿 Processing</div>
-                  {[
-                    ['Batches completed', s?.processing?.batches ?? 0],
-                    ['Total input',       fmtKg(s?.processing?.totalInputKg ?? 0)],
-                    ['Total output',      fmtKg(s?.processing?.totalOutputKg ?? 0)],
-                    ['Loss',              fmtKg(s?.processing?.lossKg ?? 0)],
-                    ['Avg yield',         `${fmt(s?.processing?.avgYieldPct ?? 0)}%`],
-                  ].map(([l,v])=>(
-                    <div key={l as string} style={{ display:'flex', justifyContent:'space-between', fontSize:13, padding:'5px 0', borderBottom:'1px solid rgba(255,255,255,0.05)' }}>
-                      <span style={{ color:'var(--text-muted)' }}>{l}</span>
-                      <span style={{ fontWeight:700, color:'var(--text-primary)' }}>{v}</span>
-                    </div>
-                  ))}
-                </div>
+                {/* Processing card REMOVED - module deprecated in Phase 2C */}
 
                 {/* Roasting */}
                 <div className="card" style={{ padding:'1.2rem', borderLeft:'4px solid #f97316' }}>
@@ -203,85 +188,8 @@ export default function YieldLossPage() {
             </div>
           )}
 
-          {/* PROCESSING TAB */}
-          {tab === 'processing' && (
-            <div style={{ display:'flex', flexDirection:'column', gap:16 }}>
-              {/* By method chart */}
-              <div className="card" style={{ padding:'1.2rem' }}>
-                <div style={{ fontWeight:800, color:'var(--text-primary)', marginBottom:16 }}>🌿 Yield % by Processing Method</div>
-                {methodData.length === 0 ? (
-                  <div style={{ textAlign:'center', padding:'2rem', color:'var(--text-muted)' }}>No completed processing batches yet</div>
-                ) : (
-                  <ResponsiveContainer width="100%" height={220}>
-                    <BarChart data={methodData} barSize={36}>
-                      <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.05)"/>
-                      <XAxis dataKey="name" tick={{ fill:'#8b92b2', fontSize:12 }}/>
-                      <YAxis domain={[0,100]} tick={{ fill:'#8b92b2', fontSize:11 }} unit="%"/>
-                      <Tooltip content={<ChartTip/>}/>
-                      <Bar dataKey="yield" name="Avg Yield %" radius={[6,6,0,0]}>
-                        {methodData.map((_,i) => <Cell key={i} fill={Object.values(METHOD_COLORS)[i % 4]}/>)}
-                      </Bar>
-                    </BarChart>
-                  </ResponsiveContainer>
-                )}
-              </div>
-
-              {/* Loss by method */}
-              <div className="card" style={{ padding:'1.2rem' }}>
-                <div style={{ fontWeight:800, color:'var(--text-primary)', marginBottom:16 }}>⚠️ Total Loss (kg) by Method</div>
-                {methodData.length === 0 ? (
-                  <div style={{ textAlign:'center', padding:'2rem', color:'var(--text-muted)' }}>No data yet</div>
-                ) : (
-                  <ResponsiveContainer width="100%" height={180}>
-                    <BarChart data={methodData} barSize={36}>
-                      <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.05)"/>
-                      <XAxis dataKey="name" tick={{ fill:'#8b92b2', fontSize:12 }}/>
-                      <YAxis tick={{ fill:'#8b92b2', fontSize:11 }}/>
-                      <Tooltip content={<ChartTip/>}/>
-                      <Bar dataKey="loss" name="Loss (kg)" fill="#ef4444" radius={[6,6,0,0]}/>
-                    </BarChart>
-                  </ResponsiveContainer>
-                )}
-              </div>
-
-              {/* Recent batches table */}
-              <div className="card" style={{ padding:0, overflow:'hidden' }}>
-                <div style={{ padding:'1rem 1.2rem', fontWeight:800, color:'var(--text-primary)', borderBottom:'1px solid rgba(255,255,255,0.08)' }}>Recent Processing Batches</div>
-                <div style={{ overflowX:'auto' }}>
-                  <table style={{ width:'100%', borderCollapse:'collapse' }}>
-                    <thead><tr>
-                      {['Batch No','Method','Input kg','Output kg','Loss kg','Yield %','Status'].map(h=>(
-                        <th key={h} style={{ padding:'0.6rem 1rem', textAlign:'left', fontSize:'0.7rem', fontWeight:700, color:'var(--text-muted)', textTransform:'uppercase', letterSpacing:'0.08em', borderBottom:'1px solid rgba(255,255,255,0.08)' }}>{h}</th>
-                      ))}
-                    </tr></thead>
-                    <tbody>
-                      {(summary?.recentProcessingBatches ?? []).length === 0 ? (
-                        <tr><td colSpan={7} style={{ padding:'2rem', textAlign:'center', color:'var(--text-muted)', fontSize:13 }}>No batches yet — create processing batches to see yield data here</td></tr>
-                      ) : (summary?.recentProcessingBatches ?? []).map((b:any) => {
-                        const loss = b.inputWeightKg - (b.outputWeightKg ?? b.inputWeightKg);
-                        const yieldOk = (b.yieldPercent ?? 0) >= 85;
-                        return (
-                          <tr key={b.batchNo} onMouseEnter={e=>(e.currentTarget as HTMLElement).style.background='rgba(255,255,255,.02)'} onMouseLeave={e=>(e.currentTarget as HTMLElement).style.background='transparent'}>
-                            <td style={{ padding:'0.7rem 1rem', fontWeight:800, color:'#a5b4fc', fontSize:13 }}>{b.batchNo}</td>
-                            <td style={{ padding:'0.7rem 1rem', fontSize:12 }}>
-                              <span style={{ padding:'2px 8px', borderRadius:6, background:(METHOD_COLORS[b.method]||'#8b5cf6')+'22', color:(METHOD_COLORS[b.method]||'#8b5cf6'), fontWeight:700, fontSize:10 }}>{b.method?.replace('_',' ')}</span>
-                            </td>
-                            <td style={{ padding:'0.7rem 1rem', fontSize:13, color:'var(--text-primary)', fontWeight:700 }}>{b.inputWeightKg?.toFixed(1)}</td>
-                            <td style={{ padding:'0.7rem 1rem', fontSize:13, color:'var(--text-secondary)' }}>{b.outputWeightKg?.toFixed(1) ?? '—'}</td>
-                            <td style={{ padding:'0.7rem 1rem', fontSize:13, color: loss > 50 ? '#ef4444' : '#f59e0b', fontWeight:700 }}>{loss.toFixed(1)}</td>
-                            <td style={{ padding:'0.7rem 1rem', fontSize:13, fontWeight:800, color: yieldOk ? '#10b981' : '#f59e0b' }}>{b.yieldPercent ? `${b.yieldPercent.toFixed(1)}%` : '—'}</td>
-                            <td style={{ padding:'0.7rem 1rem' }}>
-                              <span style={{ padding:'2px 8px', borderRadius:20, fontSize:10, fontWeight:700, background:'rgba(16,185,129,.12)', color:'#10b981' }}>COMPLETED</span>
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-            </div>
-          )}
+          {/* PROCESSING TAB - REMOVED in Phase 2C deprecation */}
+          {/* Processing module deprecated - used WASHED/NATURAL/HONEY which are green coffee attributes, not production operations */}
 
           {/* ROASTING TAB */}
           {tab === 'roasting' && (
@@ -330,6 +238,7 @@ export default function YieldLossPage() {
           )}
 
           {/* TREND TAB */}
+          {/* TREND TAB - Processing yield line removed */}
           {tab === 'trend' && (
             <div style={{ display:'flex', flexDirection:'column', gap:16 }}>
               <div className="card" style={{ padding:'1.2rem' }}>
@@ -341,14 +250,14 @@ export default function YieldLossPage() {
                     <YAxis domain={[60,100]} tick={{ fill:'#8b92b2', fontSize:11 }} unit="%"/>
                     <Tooltip content={<ChartTip/>}/>
                     <Legend wrapperStyle={{ fontSize:12, color:'#8b92b2' }}/>
-                    <Line type="monotone" dataKey="processingYield" name="Processing Yield %" stroke="#8b5cf6" strokeWidth={2} dot={{ fill:'#8b5cf6', r:4 }} connectNulls/>
+                    {/* <Line ... processingYield ... /> REMOVED - processing deprecated */}
                     <Line type="monotone" dataKey="roastingYield"   name="Roasting Yield %"   stroke="#f97316" strokeWidth={2} dot={{ fill:'#f97316', r:4 }} connectNulls/>
                   </LineChart>
                 </ResponsiveContainer>
               </div>
 
               <div className="card" style={{ padding:'1.2rem' }}>
-                <div style={{ fontWeight:800, color:'var(--text-primary)', marginBottom:16 }}>📉 Monthly Processing Loss (kg)</div>
+                <div style={{ fontWeight:800, color:'var(--text-primary)', marginBottom:16 }}>📉 Monthly Roasting Loss (kg)</div>
                 <ResponsiveContainer width="100%" height={200}>
                   <AreaChart data={trend}>
                     <defs>

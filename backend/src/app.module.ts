@@ -9,7 +9,7 @@ import { SuppliersModule } from './modules/suppliers/suppliers.module';
 import { ProcurementModule } from './modules/procurement/procurement.module';
 import { ReceivingModule } from './modules/receiving/receiving.module';
 import { QualityModule } from './modules/quality/quality.module';
-import { ProcessingModule } from './modules/processing/processing.module';
+// import { ProcessingModule } from './modules/processing/processing.module';  // DEPRECATED: Phase 2C - See PHASE_2C_INVESTIGATION.md
 import { MachinesModule } from './modules/machines/machines.module';
 import { InventoryModule } from './modules/inventory/inventory.module';
 import { RoastingModule } from './modules/roasting/roasting.module';
@@ -67,7 +67,7 @@ import { WorkflowModule } from './modules/workflow/workflow.module';
     ProcurementModule,
     ReceivingModule,
     QualityModule,
-    ProcessingModule,
+    // ProcessingModule,  // DEPRECATED: Phase 2C - Module disabled, routes not exposed
     MachinesModule,
     InventoryModule,
     RoastingModule,

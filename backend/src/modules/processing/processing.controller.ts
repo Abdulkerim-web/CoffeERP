@@ -1,3 +1,11 @@
+/**
+ * @deprecated PHASE 2C DEPRECATION NOTICE
+ * 
+ * This controller is DEPRECATED. All routes have been removed from app.module.ts.
+ * See processing.service.ts for full deprecation details.
+ * 
+ * DO NOT REGISTER THIS MODULE IN app.module.ts
+ */
 import { Controller, Get, Post, Put, Body, Param, Query, UseGuards } from '@nestjs/common';
 import { ApiTags, ApiBearerAuth } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';

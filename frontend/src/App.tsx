@@ -18,7 +18,7 @@ import ApprovalsPage from './pages/ApprovalsPage'
 import AiAssistantPage from './pages/AiAssistantPage'
 import MachinesPage from './pages/MachinesPage'
 import RoastingPage from './pages/RoastingPage'
-import ProcessingPage from './pages/ProcessingPage'
+// import ProcessingPage from './pages/ProcessingPage'  // DEPRECATED: Phase 2C - Module disabled
 import PackagingPage from './pages/PackagingPage'
 import DeliveryPage from './pages/DeliveryPage'
 import BankingPage from './pages/BankingPage'
@@ -72,7 +72,7 @@ export default function App() {
         <Route path="ai-assistant" element={<AiAssistantPage />} />
         <Route path="machines" element={<MachinesPage />} />
         <Route path="roasting" element={<RoastingPage />} />
-        <Route path="processing" element={<ProcessingPage />} />
+        {/* <Route path="processing" element={<ProcessingPage />} /> */}  {/* DEPRECATED: Phase 2C */}
         <Route path="packaging" element={<PackagingPage />} />
         <Route path="delivery" element={<DeliveryPage />} />
         <Route path="banking" element={<BankingPage />} />

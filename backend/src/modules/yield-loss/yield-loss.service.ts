@@ -6,14 +6,11 @@ export class YieldLossService {
   constructor(private readonly prisma: PrismaService) {}
 
   async getSummary() {
-    // Pull yield data from all three production stages
-    const [processing, roasting, packaging] = await Promise.all([
-      this.prisma.processingBatch.findMany({
-        where: { status: 'COMPLETED', outputWeightKg: { not: null } },
-        select: { batchNo:true, method:true, inputWeightKg:true, outputWeightKg:true, yieldPercent:true, createdAt:true, completedAt:true },
-        orderBy: { createdAt: 'desc' },
-        take: 50,
-      }),
+    // PHASE 2C: Processing module deprecated - only track roasting and packaging yields
+    // Pull yield data from active production stages
+    const [roasting, packaging] = await Promise.all([
+      // Processing queries REMOVED - see PHASE_2C_INVESTIGATION.md
+      // const processing = [];  // DEPRECATED: 0 historical records, module disabled
       this.prisma.roastingJob.findMany({
         where: { status: 'COMPLETED' },
         select: { jobNo:true, roastLevel:true, targetWeightKg:true, createdAt:true,
@@ -29,14 +26,15 @@ export class YieldLossService {
       }),
     ]);
 
-    // Processing stats
-    const procCompleted  = processing.length;
-    const procTotalIn    = processing.reduce((s: number, b: any) => s + b.inputWeightKg, 0);
-    const procTotalOut   = processing.reduce((s: number, b: any) => s + (b.outputWeightKg ?? 0), 0);
-    const procLossKg     = procTotalIn - procTotalOut;
-    const procAvgYield   = procCompleted > 0
-      ? processing.filter((b: any) => b.yieldPercent).reduce((s: number, b: any) => s + (b.yieldPercent ?? 0), 0) / processing.filter((b: any) => b.yieldPercent).length
-      : 0;
+    // PHASE 2C: Processing stats removed - module deprecated
+    // Processing represented green coffee processing methods (WASHED/NATURAL/HONEY)
+    // which are characteristics of green coffee, not post-roasting production operations
+    const processing: any[] = [];  // Empty - module deprecated
+    const procCompleted = 0;
+    const procTotalIn = 0;
+    const procTotalOut = 0;
+    const procLossKg = 0;
+    const procAvgYield = 0;
 
     // Roasting stats  
     const roastCompleted = roasting.length;
@@ -51,17 +49,10 @@ export class YieldLossService {
     const packYield      = packPlanned > 0 ? (packActual / packPlanned) * 100 : 0;
     const packLossUnits  = packPlanned - packActual;
 
-    // Method-wise breakdown for processing
+    // Method-wise breakdown - DEPRECATED (processing module removed)
+    // WASHED/NATURAL/HONEY are green coffee attributes, not production operations
     const byMethod: Record<string, { count:number; avgYield:number; totalLossKg:number }> = {};
-    for (const b of processing) {
-      if (!byMethod[b.method]) byMethod[b.method] = { count:0, avgYield:0, totalLossKg:0 };
-      byMethod[b.method].count++;
-      byMethod[b.method].avgYield += (b.yieldPercent ?? 0);
-      byMethod[b.method].totalLossKg += b.inputWeightKg - (b.outputWeightKg ?? 0);
-    }
-    for (const m of Object.keys(byMethod)) {
-      byMethod[m].avgYield = byMethod[m].avgYield / byMethod[m].count;
-    }
+    // Processing method breakdown removed - see PHASE_2C_INVESTIGATION.md
 
     // Roast level breakdown
     const byRoastLevel: Record<string, { count:number; avgYield:number }> = {};
@@ -72,17 +63,17 @@ export class YieldLossService {
 
     return {
       summary: {
-        processing: { batches: procCompleted, totalInputKg: procTotalIn, totalOutputKg: procTotalOut, lossKg: procLossKg, avgYieldPct: procAvgYield },
+        // processing: REMOVED - module deprecated in Phase 2C
         roasting:   { jobs: roastCompleted,   totalInputKg: roastTotalIn,  avgYieldPct: roastAvgYield,  estimatedLossKg: roastLossKg },
         packaging:  { jobs: packaging.length, plannedUnits: packPlanned,   actualUnits: packActual,      lossUnits: packLossUnits, yieldPct: packYield },
         overall:    {
-          totalProductionLossKg: procLossKg + roastLossKg,
-          lossValueEstETB: (procLossKg + roastLossKg) * 450, // approx ETB 450/kg green coffee
+          totalProductionLossKg: roastLossKg,  // Only roasting loss (processing deprecated)
+          lossValueEstETB: roastLossKg * 450, // approx ETB 450/kg green coffee
         },
       },
-      byMethod,
+      byMethod,  // Empty - processing deprecated
       byRoastLevel,
-      recentProcessingBatches: processing.slice(0, 10),
+      // recentProcessingBatches: REMOVED - processing deprecated
       recentRoastingJobs: roasting.slice(0, 10),
     };
   }
@@ -91,36 +82,31 @@ export class YieldLossService {
     const sixMonthsAgo = new Date();
     sixMonthsAgo.setMonth(sixMonthsAgo.getMonth() - 6);
 
-    const [procBatches, roastJobs] = await Promise.all([
-      this.prisma.processingBatch.findMany({
-        where: { status: 'COMPLETED', createdAt: { gte: sixMonthsAgo } },
-        select: { createdAt:true, inputWeightKg:true, outputWeightKg:true, yieldPercent:true, method:true },
-      }),
+    // PHASE 2C: Processing queries removed - module deprecated
+    const [roastJobs] = await Promise.all([
+      // const procBatches = [];  // DEPRECATED
       this.prisma.roastingJob.findMany({
         where: { status: 'COMPLETED', createdAt: { gte: sixMonthsAgo } },
         select: { createdAt:true, targetWeightKg:true },
       }),
     ]);
 
-    // Group by month
-    const monthMap: Record<string, { month:string; procYield:number[]; roastYield:number[]; lossKg:number }> = {};
+    // PHASE 2C: Group by month - processing removed
+    const monthMap: Record<string, { month:string; roastYield:number[]; lossKg:number }> = {};
     const months = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
 
-    for (const b of procBatches) {
-      const key = `${b.createdAt.getFullYear()}-${String(b.createdAt.getMonth()+1).padStart(2,'0')}`;
-      if (!monthMap[key]) monthMap[key] = { month: months[b.createdAt.getMonth()], procYield:[], roastYield:[], lossKg:0 };
-      if (b.yieldPercent) monthMap[key].procYield.push(b.yieldPercent);
-      monthMap[key].lossKg += b.inputWeightKg - (b.outputWeightKg ?? 0);
-    }
+    // Processing loop REMOVED - module deprecated
+    const procBatches: any[] = [];  // Empty
+
     for (const r of roastJobs) {
       const key = `${r.createdAt.getFullYear()}-${String(r.createdAt.getMonth()+1).padStart(2,'0')}`;
-      if (!monthMap[key]) monthMap[key] = { month: months[r.createdAt.getMonth()], procYield:[], roastYield:[], lossKg:0 };
+      if (!monthMap[key]) monthMap[key] = { month: months[r.createdAt.getMonth()], roastYield:[], lossKg:0 };
       monthMap[key].roastYield.push(85); // Typical roasting yield
     }
 
     const trend = Object.entries(monthMap).sort(([a],[b])=>a.localeCompare(b)).map(([,v]) => ({
       month: v.month,
-      processingYield: v.procYield.length ? v.procYield.reduce((a,b)=>a+b,0)/v.procYield.length : null,
+      // processingYield: REMOVED - processing deprecated
       roastingYield:   v.roastYield.length ? v.roastYield.reduce((a,b)=>a+b,0)/v.roastYield.length : null,
       lossKg: v.lossKg,
     }));

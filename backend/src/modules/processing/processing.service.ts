@@ -1,3 +1,32 @@
+/**
+ * @deprecated PHASE 2C DEPRECATION NOTICE
+ * 
+ * This module is DEPRECATED and will not be used in production operations.
+ * 
+ * REASON FOR DEPRECATION:
+ * ProcessingBatch implements a post-roasting transformation (ROASTED → PROCESSED)
+ * using green coffee processing terminology (WASHED, NATURAL, HONEY). This is a
+ * fundamental architectural misalignment with the business workflow.
+ * 
+ * CONFIRMED ENTERPRISE WORKFLOW:
+ * GREEN → ROASTING → ROASTED WHOLE BEANS → GRINDING WHEN ORDERED → PACKAGING → FINISHED GOODS
+ * 
+ * ProcessingMethod values (WASHED, NATURAL, HONEY) describe how coffee cherries are
+ * processed into green coffee at the farm/mill level (pre-roasting), NOT post-roasting
+ * production operations.
+ * 
+ * DEPRECATION STATUS:
+ * - API routes: DISABLED (removed from app.module.ts)
+ * - Frontend UI: REMOVED from navigation
+ * - Database schema: PRESERVED (no historical data to migrate)
+ * - Future: Proper GrindingBatch module will be implemented in Phase 3+
+ * 
+ * INVESTIGATION REPORT: See PHASE_2C_INVESTIGATION.md
+ * DEPRECATION DATE: Phase 2C implementation
+ * PRODUCTION IMPACT: NONE (0 historical records, 0 PROCESSED lots)
+ * 
+ * DO NOT USE THIS MODULE FOR NEW DEVELOPMENT.
+ */
 import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { PaginationDto, paginate } from '../../common/dto/pagination.dto';
