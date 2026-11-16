@@ -512,6 +512,185 @@ describe('RoastingService - Production Loop', () => {
   });
 
   describe('assignLotsToJob() - Multi-Lot Same-Origin', () => {
+    it('should assign multiple lots and RESERVE green inventory', async () => {
+      // Arrange
+      const mockJob = {
+        id: 'job1',
+        originId: 'origin1',
+        status: 'SCHEDULED',
+        coffee_origins: { name: 'Ethiopian' },
+        inventory_lots: [],
+      };
+
+      const mockLots = [
+        {
+          id: 'lot1',
+          lotNo: 'LOT-2026-0001',
+          type: 'GREEN',
+          originId: 'origin1',
+          availableWeightKg: 100,
+          reservedWeightKg: 0,
+          coffee_origins: { name: 'Ethiopian' },
+        },
+        {
+          id: 'lot2',
+          lotNo: 'LOT-2026-0002',
+          type: 'GREEN',
+          originId: 'origin1',
+          availableWeightKg: 80,
+          reservedWeightKg: 0,
+          coffee_origins: { name: 'Ethiopian' },
+        },
+      ];
+
+      mockPrismaService.roastingJob.findUnique.mockResolvedValue(mockJob);
+      mockPrismaService.inventoryLot.findMany.mockResolvedValue(mockLots);
+
+      let assignmentsCreated = 0;
+      const sequences: number[] = [];
+      const reservations: Array<{ lotId: string; available: number; reserved: number }> = [];
+
+      const mockTransaction = jest.fn((callback) => {
+        return callback({
+          roastingJobLot: {
+            findMany: jest.fn(() => Promise.resolve([])), // No existing assignments
+            deleteMany: jest.fn(() => Promise.resolve({})),
+            create: jest.fn((data) => {
+              assignmentsCreated++;
+              sequences.push(data.data.sequence);
+              const lot = mockLots.find(l => l.id === data.data.inventoryLotId);
+              return Promise.resolve({
+                ...data.data,
+                inventory_lots: lot,
+              });
+            }),
+          },
+          inventoryLot: {
+            update: jest.fn((params) => {
+              // VERIFY RESERVATION ACCOUNTING
+              const decrement = params.data.availableWeightKg?.decrement || 0;
+              const increment = params.data.reservedWeightKg?.increment || 0;
+              reservations.push({
+                lotId: params.where.id,
+                available: decrement,
+                reserved: increment,
+              });
+              return Promise.resolve({});
+            }),
+          },
+        });
+      });
+
+      mockPrismaService.$transaction.mockImplementation(mockTransaction);
+
+      // Act
+      const result = await service.assignLotsToJob('job1', [
+        { lotId: 'lot1', quantityKg: 60 },
+        { lotId: 'lot2', quantityKg: 50 },
+      ]);
+
+      // Assert
+      expect(assignmentsCreated).toBe(2);
+      expect(sequences).toEqual([1, 2]); // FIFO sequence
+      expect(result.success).toBe(true);
+      expect(result.totalQuantity).toBe(110);
+      
+      // VERIFY RESERVATION ACCOUNTING
+      expect(reservations).toHaveLength(2);
+      expect(reservations[0]).toEqual({ lotId: 'lot1', available: 60, reserved: 60 });
+      expect(reservations[1]).toEqual({ lotId: 'lot2', available: 50, reserved: 50 });
+    });
+
+    it('should release old reservations when reassigning lots', async () => {
+      // Arrange: Job with existing assignments
+      const mockJob = {
+        id: 'job1',
+        originId: 'origin1',
+        status: 'SCHEDULED',
+        coffee_origins: { name: 'Ethiopian' },
+        inventory_lots: [],
+      };
+
+      const mockExistingAssignments = [
+        { inventoryLotId: 'old-lot1', quantityKg: 50 },
+        { inventoryLotId: 'old-lot2', quantityKg: 30 },
+      ];
+
+      const mockLots = [
+        {
+          id: 'new-lot1',
+          lotNo: 'LOT-2026-0003',
+          type: 'GREEN',
+          originId: 'origin1',
+          availableWeightKg: 100,
+          coffee_origins: { name: 'Ethiopian' },
+        },
+      ];
+
+      mockPrismaService.roastingJob.findUnique.mockResolvedValue(mockJob);
+      mockPrismaService.inventoryLot.findMany.mockResolvedValue(mockLots);
+
+      const releases: Array<{ lotId: string; available: number; reserved: number }> = [];
+      const reserves: Array<{ lotId: string; available: number; reserved: number }> = [];
+
+      const mockTransaction = jest.fn((callback) => {
+        return callback({
+          roastingJobLot: {
+            findMany: jest.fn(() => Promise.resolve(mockExistingAssignments)),
+            deleteMany: jest.fn(() => Promise.resolve({})),
+            create: jest.fn((data) => {
+              const lot = mockLots.find(l => l.id === data.data.inventoryLotId);
+              return Promise.resolve({
+                ...data.data,
+                inventory_lots: lot,
+              });
+            }),
+          },
+          inventoryLot: {
+            update: jest.fn((params) => {
+              const availableChange = params.data.availableWeightKg;
+              const reservedChange = params.data.reservedWeightKg;
+
+              // Check if this is a release (increment available, decrement reserved)
+              if (availableChange?.increment && reservedChange?.decrement) {
+                releases.push({
+                  lotId: params.where.id,
+                  available: availableChange.increment,
+                  reserved: reservedChange.decrement,
+                });
+              }
+              // Check if this is a reserve (decrement available, increment reserved)
+              else if (availableChange?.decrement && reservedChange?.increment) {
+                reserves.push({
+                  lotId: params.where.id,
+                  available: availableChange.decrement,
+                  reserved: reservedChange.increment,
+                });
+              }
+              return Promise.resolve({});
+            }),
+          },
+        });
+      });
+
+      mockPrismaService.$transaction.mockImplementation(mockTransaction);
+
+      // Act
+      const result = await service.assignLotsToJob('job1', [
+        { lotId: 'new-lot1', quantityKg: 100 },
+      ]);
+
+      // Assert
+      expect(releases).toHaveLength(2); // Released 2 old assignments
+      expect(releases[0]).toEqual({ lotId: 'old-lot1', available: 50, reserved: 50 });
+      expect(releases[1]).toEqual({ lotId: 'old-lot2', available: 30, reserved: 30 });
+
+      expect(reserves).toHaveLength(1); // Reserved 1 new assignment
+      expect(reserves[0]).toEqual({ lotId: 'new-lot1', available: 100, reserved: 100 });
+
+      expect(result.success).toBe(true);
+    });
+
     it('should assign multiple lots to roasting job with FIFO sequence', async () => {
       // Arrange
       const mockJob = {
@@ -519,6 +698,7 @@ describe('RoastingService - Production Loop', () => {
         originId: 'origin1',
         status: 'SCHEDULED',
         coffee_origins: { name: 'Ethiopian' },
+        inventory_lots: [],
       };
 
       const mockLots = [
@@ -549,6 +729,7 @@ describe('RoastingService - Production Loop', () => {
       const mockTransaction = jest.fn((callback) => {
         return callback({
           roastingJobLot: {
+            findMany: jest.fn(() => Promise.resolve([])),
             deleteMany: jest.fn(() => Promise.resolve({})),
             create: jest.fn((data) => {
               assignmentsCreated++;
@@ -559,6 +740,9 @@ describe('RoastingService - Production Loop', () => {
                 inventory_lots: lot,
               });
             }),
+          },
+          inventoryLot: {
+            update: jest.fn(() => Promise.resolve({})),
           },
         });
       });
@@ -586,6 +770,7 @@ describe('RoastingService - Production Loop', () => {
         originId: 'origin1',
         status: 'SCHEDULED',
         coffee_origins: { name: 'Ethiopian' },
+        inventory_lots: [],
       };
 
       const mockLots = [
@@ -624,6 +809,7 @@ describe('RoastingService - Production Loop', () => {
         originId: 'origin1',
         status: 'SCHEDULED',
         coffee_origins: { name: 'Ethiopian' },
+        inventory_lots: [],
       };
 
       const mockLots = [
@@ -652,6 +838,7 @@ describe('RoastingService - Production Loop', () => {
         originId: 'origin1',
         status: 'SCHEDULED',
         coffee_origins: { name: 'Ethiopian' },
+        inventory_lots: [],
       };
 
       const mockLots = [
@@ -674,6 +861,152 @@ describe('RoastingService - Production Loop', () => {
           { lotId: 'lot1', quantityKg: 100 }, // Trying to allocate 100kg
         ])
       ).rejects.toThrow('only has 50 kg available');
+    });
+  });
+
+  describe('cancelRoastingJob() - Reservation Release', () => {
+    it('should cancel job and release all reserved green inventory', async () => {
+      // Arrange
+      const mockJob = {
+        id: 'job1',
+        jobNo: 'RJ-2026-001',
+        status: 'SCHEDULED',
+        roasting_job_lots: [
+          {
+            inventoryLotId: 'lot1',
+            quantityKg: 60,
+            inventory_lots: { lotNo: 'LOT-2026-0001' },
+          },
+          {
+            inventoryLotId: 'lot2',
+            quantityKg: 40,
+            inventory_lots: { lotNo: 'LOT-2026-0002' },
+          },
+        ],
+        roasting_batches: [],
+      };
+
+      mockPrismaService.roastingJob.findUnique.mockResolvedValue(mockJob);
+
+      const releases: Array<{ lotId: string; available: number; reserved: number }> = [];
+
+      const mockTransaction = jest.fn((callback) => {
+        return callback({
+          inventoryLot: {
+            update: jest.fn((params) => {
+              releases.push({
+                lotId: params.where.id,
+                available: params.data.availableWeightKg.increment,
+                reserved: params.data.reservedWeightKg.decrement,
+              });
+              return Promise.resolve({});
+            }),
+          },
+          roastingJobLot: {
+            deleteMany: jest.fn(() => Promise.resolve({})),
+          },
+          roastingJob: {
+            update: jest.fn(() =>
+              Promise.resolve({
+                id: 'job1',
+                jobNo: 'RJ-2026-001',
+                status: 'CANCELLED',
+                coffee_origins: { name: 'Ethiopian' },
+              })
+            ),
+          },
+        });
+      });
+
+      mockPrismaService.$transaction.mockImplementation(mockTransaction);
+
+      // Act
+      const result = await service.cancelRoastingJob('job1');
+
+      // Assert
+      expect(releases).toHaveLength(2);
+      expect(releases[0]).toEqual({ lotId: 'lot1', available: 60, reserved: 60 });
+      expect(releases[1]).toEqual({ lotId: 'lot2', available: 40, reserved: 40 });
+      expect(result.success).toBe(true);
+      expect(result.releasedQuantityKg).toBe(100);
+      expect(result.job.status).toBe('CANCELLED');
+    });
+
+    it('should REJECT cancelling completed job', async () => {
+      // Arrange
+      const mockJob = {
+        id: 'job1',
+        status: 'COMPLETED',
+        roasting_job_lots: [],
+        roasting_batches: [],
+      };
+
+      mockPrismaService.roastingJob.findUnique.mockResolvedValue(mockJob);
+
+      // Act & Assert
+      await expect(service.cancelRoastingJob('job1')).rejects.toThrow(
+        'Cannot cancel completed roasting job'
+      );
+    });
+
+    it('should REJECT cancelling job with active batches', async () => {
+      // Arrange
+      const mockJob = {
+        id: 'job1',
+        status: 'IN_PROGRESS',
+        roasting_job_lots: [],
+        roasting_batches: [{ id: 'batch1', status: 'IN_PROGRESS' }],
+      };
+
+      mockPrismaService.roastingJob.findUnique.mockResolvedValue(mockJob);
+
+      // Act & Assert
+      await expect(service.cancelRoastingJob('job1')).rejects.toThrow(
+        'Cannot cancel job with active or completed batches'
+      );
+    });
+
+    it('should handle cancellation with no assignments', async () => {
+      // Arrange: Job with no lot assignments
+      const mockJob = {
+        id: 'job1',
+        jobNo: 'RJ-2026-001',
+        status: 'SCHEDULED',
+        roasting_job_lots: [], // No assignments
+        roasting_batches: [],
+      };
+
+      mockPrismaService.roastingJob.findUnique.mockResolvedValue(mockJob);
+
+      const mockTransaction = jest.fn((callback) => {
+        return callback({
+          inventoryLot: {
+            update: jest.fn(),
+          },
+          roastingJobLot: {
+            deleteMany: jest.fn(() => Promise.resolve({})),
+          },
+          roastingJob: {
+            update: jest.fn(() =>
+              Promise.resolve({
+                id: 'job1',
+                jobNo: 'RJ-2026-001',
+                status: 'CANCELLED',
+                coffee_origins: { name: 'Ethiopian' },
+              })
+            ),
+          },
+        });
+      });
+
+      mockPrismaService.$transaction.mockImplementation(mockTransaction);
+
+      // Act
+      const result = await service.cancelRoastingJob('job1');
+
+      // Assert
+      expect(result.success).toBe(true);
+      expect(result.releasedQuantityKg).toBe(0);
     });
   });
 });

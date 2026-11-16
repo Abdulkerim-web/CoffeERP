@@ -18,6 +18,9 @@ export class RoastingController {
   @Post(':id/assign-lots') async assignLots(@Param('id') id: string, @Body('lots') lots: { lotId: string; quantityKg: number }[]) { 
     return await this.svc.assignLotsToJob(id, lots); 
   }
+  @Post(':id/cancel') async cancelJob(@Param('id') id: string) {
+    return await this.svc.cancelRoastingJob(id);
+  }
   @Post(':id/batch/start')    async startBatch(@Param('id') id: string, @Body() body: any) { return { success: true, data: await this.svc.startBatch(id, body), message: 'Batch started' }; }
   @Put('/batch/:batchId/complete') async completeBatch(@Param('batchId') id: string, @Body() body: any) { return { success: true, data: await this.svc.completeBatch(id, body), message: 'Completed' }; }
 }

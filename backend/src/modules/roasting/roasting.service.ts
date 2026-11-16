@@ -335,16 +335,45 @@ export class RoastingService {
       }
     }
 
-    // Create roasting_job_lots entries
+    // Create roasting_job_lots entries and reserve inventory
     return this.prisma.$transaction(async (tx) => {
-      // Delete existing assignments if any
-      await tx.roastingJobLot.deleteMany({
+      // STEP 1: Release existing reservations if reassigning
+      const existingAssignments = await tx.roastingJobLot.findMany({
         where: { roastingJobId: jobId },
       });
 
-      // Create new assignments with FIFO sequence
+      if (existingAssignments.length > 0) {
+        // Release previous reservations
+        for (const assignment of existingAssignments) {
+          await tx.inventoryLot.update({
+            where: { id: assignment.inventoryLotId },
+            data: {
+              availableWeightKg: { increment: assignment.quantityKg },
+              reservedWeightKg: { decrement: assignment.quantityKg },
+            },
+          });
+        }
+
+        // Delete old assignments
+        await tx.roastingJobLot.deleteMany({
+          where: { roastingJobId: jobId },
+        });
+      }
+
+      // STEP 2: Create new assignments and reserve inventory
       const createdLots = [];
       for (let i = 0; i < lots.length; i++) {
+        // Reserve GREEN coffee inventory
+        // FIXED: Now maintains invariant total = available + reserved
+        await tx.inventoryLot.update({
+          where: { id: lots[i].lotId },
+          data: {
+            availableWeightKg: { decrement: lots[i].quantityKg },
+            reservedWeightKg: { increment: lots[i].quantityKg },
+          },
+        });
+
+        // Create assignment record
         const created = await tx.roastingJobLot.create({
           data: {
             roastingJobId: jobId,
@@ -365,7 +394,7 @@ export class RoastingService {
 
       return {
         success: true,
-        message: 'Lots assigned successfully',
+        message: 'Lots assigned and reserved successfully',
         assignedLots: createdLots.map(cl => ({
           lotNo: cl.inventory_lots.lotNo,
           quantityKg: cl.quantityKg,
@@ -374,6 +403,75 @@ export class RoastingService {
           sequence: cl.sequence,
         })),
         totalQuantity: lots.reduce((sum, l) => sum + l.quantityKg, 0),
+      };
+    });
+  }
+
+  /**
+   * Cancel a roasting job and release all reserved green inventory
+   * PHASE 1: Implements reservation release for job cancellation
+   */
+  async cancelRoastingJob(jobId: string) {
+    const job = await this.prisma.roastingJob.findUnique({
+      where: { id: jobId },
+      include: {
+        roasting_job_lots: {
+          include: {
+            inventory_lots: true,
+          },
+        },
+        roasting_batches: true,
+      },
+    });
+
+    if (!job) {
+      throw new NotFoundException('Roasting job not found');
+    }
+
+    if (job.status === 'COMPLETED') {
+      throw new BadRequestException('Cannot cancel completed roasting job');
+    }
+
+    if (job.roasting_batches.some(b => b.status === 'IN_PROGRESS' || b.status === 'COMPLETED')) {
+      throw new BadRequestException('Cannot cancel job with active or completed batches');
+    }
+
+    return this.prisma.$transaction(async (tx) => {
+      // Release all reserved green inventory
+      for (const assignment of job.roasting_job_lots) {
+        await tx.inventoryLot.update({
+          where: { id: assignment.inventoryLotId },
+          data: {
+            availableWeightKg: { increment: assignment.quantityKg },
+            reservedWeightKg: { decrement: assignment.quantityKg },
+          },
+        });
+      }
+
+      // Delete all lot assignments
+      await tx.roastingJobLot.deleteMany({
+        where: { roastingJobId: jobId },
+      });
+
+      // Cancel the job
+      const cancelledJob = await tx.roastingJob.update({
+        where: { id: jobId },
+        data: { status: 'CANCELLED' },
+        include: {
+          coffee_origins: true,
+        },
+      });
+
+      return {
+        success: true,
+        message: 'Roasting job cancelled and inventory released',
+        job: {
+          id: cancelledJob.id,
+          jobNo: cancelledJob.jobNo,
+          origin: cancelledJob.coffee_origins.name,
+          status: cancelledJob.status,
+        },
+        releasedQuantityKg: job.roasting_job_lots.reduce((sum, l) => sum + l.quantityKg, 0),
       };
     });
   }
