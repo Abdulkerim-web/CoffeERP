@@ -85,6 +85,7 @@ export class PackagingService {
       throw new NotFoundException('Packing job not found');
     }
 
+    // PHASE 3: Pre-check for better error messages (non-critical race)
     if (job.status === 'COMPLETED') {
       throw new BadRequestException('Packing job already completed');
     }
@@ -105,39 +106,71 @@ export class PackagingService {
     const isAbnormalLoss = actualYield < minYield;
 
     return this.prisma.$transaction(async (tx) => {
+      // PHASE 3: Atomic job status claim - only one request can succeed
+      const statusUpdate = await tx.packingJob.updateMany({
+        where: {
+          id: id,
+          status: { not: 'COMPLETED' },  // Guard: must not be completed
+        },
+        data: {
+          status: 'COMPLETED',
+          completedAt: new Date(),
+          notes: data.notes,
+        },
+      });
+
+      // Verify this request won the race
+      if (statusUpdate.count === 0) {
+        throw new BadRequestException(
+          `Packing job ${job.jobNo} has already been completed by another request.`
+        );
+      }
+
       // 1. Deduct roasted coffee inventory
       // PHASE 2 FIX: Packaging consumes UNRESERVED roasted coffee
       // Unlike roasting (which consumes reserved GREEN), packaging gets ROASTED from 
       // the roasting batch output, which is not reserved until it becomes PACKED
       const requiredWeight = job.totalWeightKg;
 
-      // Verify sufficient physical inventory
-      if (roastedLot.totalWeightKg < requiredWeight) {
-        throw new BadRequestException(
-          `Insufficient roasted coffee in lot ${roastedLot.lotNo}. ` +
-          `Total: ${roastedLot.totalWeightKg} kg, Required: ${requiredWeight} kg`
-        );
-      }
-
-      // Verify sufficient available inventory (not reserved for other operations)
-      if (roastedLot.availableWeightKg < requiredWeight) {
-        throw new BadRequestException(
-          `Insufficient available roasted coffee in lot ${roastedLot.lotNo}. ` +
-          `Available: ${roastedLot.availableWeightKg} kg, Required: ${requiredWeight} kg. ` +
-          `Some inventory may be reserved for other packing jobs or customer orders.`
-        );
-      }
-
-      // PHASE 2 FIX: Consume physical AND available inventory
-      // Note: Packaging uses UNRESERVED inventory, unlike roasting which uses RESERVED
-      await tx.inventoryLot.update({
-        where: { id: roastedLot.id },
+      // PHASE 3: Conditional atomic inventory consumption
+      // Prevents TOCTOU race - verify sufficient inventory IN the WHERE clause
+      const updateResult = await tx.inventoryLot.updateMany({
+        where: {
+          id: roastedLot.id,
+          totalWeightKg: { gte: requiredWeight },      // Guard: sufficient physical
+          availableWeightKg: { gte: requiredWeight },  // Guard: sufficient available
+        },
         data: { 
           totalWeightKg: { decrement: requiredWeight },      // Physical consumption
           availableWeightKg: { decrement: requiredWeight },  // Available consumption
-          // reservedWeightKg NOT MODIFIED - input is not reserved for packaging
         },
       });
+
+      // Verify update succeeded (count will be 0 if guards failed)
+      if (updateResult.count === 0) {
+        // Re-read lot to provide detailed error
+        const currentLot = await tx.inventoryLot.findUnique({
+          where: { id: roastedLot.id },
+          select: { 
+            lotNo: true, 
+            totalWeightKg: true, 
+            availableWeightKg: true 
+          },
+        });
+
+        if (!currentLot) {
+          throw new BadRequestException(
+            `Inventory lot ${roastedLot.lotNo} not found after update. Transaction aborted.`
+          );
+        }
+
+        throw new BadRequestException(
+          `Insufficient roasted coffee in lot ${currentLot.lotNo}. ` +
+          `Required: ${requiredWeight} kg. ` +
+          `Physical: ${currentLot.totalWeightKg} kg, Available: ${currentLot.availableWeightKg} kg. ` +
+          `Inventory may have been concurrently consumed or reserved by another operation.`
+        );
+      }
 
       // Get updated lot to record correct physical balance in ledger
       const updatedInput = await tx.inventoryLot.findUnique({
@@ -193,20 +226,19 @@ export class PackagingService {
         },
       });
 
-      // 4. Update packing job status
-      const updatedJob = await tx.packingJob.update({
+      // 4. Read updated job for response (status already set above)
+      const updatedJob = await tx.packingJob.findUnique({
         where: { id },
-        data: {
-          status: 'COMPLETED',
-          completedAt: new Date(),
-          notes: data.notes,
-        },
         include: {
           roasting_batches: true,
           package_sizes: true,
           users: { select: { name: true } },
         },
       });
+
+      if (!updatedJob) {
+        throw new BadRequestException('Packing job not found after completion');
+      }
 
       // 5. Create notification if needed (unlikely for packaging, but included for consistency)
       if (isAbnormalLoss) {

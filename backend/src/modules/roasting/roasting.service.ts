@@ -67,6 +67,8 @@ export class RoastingService {
       throw new NotFoundException('Batch not found');
     }
 
+    // PHASE 3: Conditional job completion protection
+    // Pre-check for better error messages (non-critical race)
     if (batch.status === 'COMPLETED') {
       throw new BadRequestException('Batch already completed');
     }
@@ -88,6 +90,28 @@ export class RoastingService {
     }
 
     return this.prisma.$transaction(async (tx) => {
+      // PHASE 3: Atomic job status claim - only one request can succeed
+      // Use updateMany with status guard to prevent duplicate completion
+      const statusUpdate = await tx.roastingBatch.updateMany({
+        where: {
+          id: batchId,
+          status: { not: 'COMPLETED' },  // Guard: must not be completed
+        },
+        data: {
+          status: 'COMPLETED',
+          completedAt: new Date(),
+          roastedOutputKg: body.roastedOutputKg,
+          yieldPercent,
+          notes: body.notes,
+        },
+      });
+
+      // Verify this request won the race
+      if (statusUpdate.count === 0) {
+        throw new BadRequestException(
+          `Batch ${batch.batchNo} has already been completed by another request.`
+        );
+      }
       // 1. Deduct green coffee inventory using FIFO from roasting_job_lots
       const jobLots = batch.roasting_jobs.roasting_job_lots;
       
@@ -114,23 +138,45 @@ export class RoastingService {
         );
 
         if (deductQty > 0) {
-          // Verify this lot has sufficient reserved inventory
-          if (lot.reservedWeightKg < deductQty) {
-            throw new BadRequestException(
-              `Lot ${lot.lotNo} has insufficient reserved inventory. Reserved: ${lot.reservedWeightKg} kg, Needed: ${deductQty} kg. Cannot complete batch.`
-            );
-          }
-
-          // PHASE 2 FIX: Consume physical AND reserved inventory
-          // Do NOT touch availableWeightKg - it was already decremented during reservation (Phase 1)
-          await tx.inventoryLot.update({
-            where: { id: lot.id },
+          // PHASE 3: Conditional atomic inventory consumption
+          // Prevents TOCTOU race - verify sufficient inventory IN the WHERE clause
+          const updateResult = await tx.inventoryLot.updateMany({
+            where: {
+              id: lot.id,
+              totalWeightKg: { gte: deductQty },      // Guard: sufficient physical
+              reservedWeightKg: { gte: deductQty },   // Guard: sufficient reserved
+            },
             data: { 
               totalWeightKg: { decrement: deductQty },      // Physical consumption
               reservedWeightKg: { decrement: deductQty },   // Reservation consumption
-              // availableWeightKg NOT MODIFIED - already decremented at reservation
             },
           });
+
+          // Verify update succeeded (count will be 0 if guards failed)
+          if (updateResult.count === 0) {
+            // Re-read lot to provide detailed error
+            const currentLot = await tx.inventoryLot.findUnique({
+              where: { id: lot.id },
+              select: { 
+                lotNo: true, 
+                totalWeightKg: true, 
+                reservedWeightKg: true 
+              },
+            });
+
+            if (!currentLot) {
+              throw new BadRequestException(
+                `Inventory lot not found. Transaction aborted.`
+              );
+            }
+
+            throw new BadRequestException(
+              `Insufficient inventory in lot ${currentLot.lotNo}. ` +
+              `Required: ${deductQty} kg. ` +
+              `Physical: ${currentLot.totalWeightKg} kg, Reserved: ${currentLot.reservedWeightKg} kg. ` +
+              `Inventory may have been concurrently consumed by another operation.`
+            );
+          }
 
           // Get updated lot to record correct physical balance in ledger
           const updatedLot = await tx.inventoryLot.findUnique({
@@ -209,16 +255,11 @@ export class RoastingService {
         },
       });
 
-      // 4. Update batch with completion details and link output lot
+      // 4. Link output lot to batch (status already set above)
       const updatedBatch = await tx.roastingBatch.update({ 
         where: { id: batchId },
         data: { 
-          status: 'COMPLETED', 
-          completedAt: new Date(), 
-          roastedOutputKg: body.roastedOutputKg, 
-          yieldPercent,
           outputLotId: outputLot.id, // Link to output lot
-          notes: body.notes,
         },
         include: {
           output_lot: true,
@@ -356,16 +397,6 @@ export class RoastingService {
       );
     }
 
-    // Verify sufficient available quantity
-    for (const lotInput of lots) {
-      const lot = lotDetails.find(l => l.id === lotInput.lotId);
-      if (lot && lotInput.quantityKg > lot.availableWeightKg) {
-        throw new BadRequestException(
-          `Lot ${lot.lotNo} only has ${lot.availableWeightKg} kg available, cannot allocate ${lotInput.quantityKg} kg`
-        );
-      }
-    }
-
     // Create roasting_job_lots entries and reserve inventory
     return this.prisma.$transaction(async (tx) => {
       // STEP 1: Release existing reservations if reassigning
@@ -394,15 +425,47 @@ export class RoastingService {
       // STEP 2: Create new assignments and reserve inventory
       const createdLots = [];
       for (let i = 0; i < lots.length; i++) {
-        // Reserve GREEN coffee inventory
-        // FIXED: Now maintains invariant total = available + reserved
-        await tx.inventoryLot.update({
-          where: { id: lots[i].lotId },
+        // PHASE 3 FIX: Conditional atomic reservation
+        // Prevents TOCTOU race - verify sufficient inventory IN the WHERE clause
+        const lot = lotDetails.find(l => l.id === lots[i].lotId);
+        
+        const reservationResult = await tx.inventoryLot.updateMany({
+          where: {
+            id: lots[i].lotId,
+            availableWeightKg: { gte: lots[i].quantityKg },  // Guard: sufficient available
+          },
           data: {
             availableWeightKg: { decrement: lots[i].quantityKg },
             reservedWeightKg: { increment: lots[i].quantityKg },
           },
         });
+
+        // Verify reservation succeeded (count will be 0 if guard failed)
+        if (reservationResult.count === 0) {
+          // Re-read lot to provide detailed error
+          const currentLot = await tx.inventoryLot.findUnique({
+            where: { id: lots[i].lotId },
+            select: {
+              lotNo: true,
+              availableWeightKg: true,
+              reservedWeightKg: true,
+              totalWeightKg: true,
+            },
+          });
+
+          if (!currentLot) {
+            throw new BadRequestException(
+              `Inventory lot not found. Transaction aborted.`
+            );
+          }
+
+          throw new BadRequestException(
+            `Insufficient available inventory in lot ${currentLot.lotNo}. ` +
+            `Required: ${lots[i].quantityKg} kg. ` +
+            `Available: ${currentLot.availableWeightKg} kg (${currentLot.reservedWeightKg} kg reserved). ` +
+            `Inventory may have been concurrently reserved by another operation.`
+          );
+        }
 
         // Create assignment record
         const created = await tx.roastingJobLot.create({
@@ -468,7 +531,38 @@ export class RoastingService {
     }
 
     return this.prisma.$transaction(async (tx) => {
-      // Release all reserved green inventory
+      // PHASE 3 FIX: Atomic status claim - only one cancellation can succeed
+      // Use updateMany with status guard to prevent duplicate cancellation
+      const statusUpdate = await tx.roastingJob.updateMany({
+        where: {
+          id: jobId,
+          status: { notIn: ['CANCELLED', 'COMPLETED'] },  // Guard: not already cancelled/completed
+        },
+        data: {
+          status: 'CANCELLED',
+        },
+      });
+
+      // Verify this request won the race
+      if (statusUpdate.count === 0) {
+        // Job was already cancelled or completed
+        const currentJob = await tx.roastingJob.findUnique({
+          where: { id: jobId },
+          select: { status: true, jobNo: true },
+        });
+
+        if (currentJob?.status === 'CANCELLED') {
+          throw new BadRequestException(
+            `Roasting job ${job.jobNo} has already been cancelled by another request.`
+          );
+        } else if (currentJob?.status === 'COMPLETED') {
+          throw new BadRequestException('Cannot cancel completed roasting job');
+        } else {
+          throw new BadRequestException('Cannot cancel roasting job');
+        }
+      }
+
+      // Release all reserved green inventory (only if status update succeeded)
       for (const assignment of job.roasting_job_lots) {
         await tx.inventoryLot.update({
           where: { id: assignment.inventoryLotId },
@@ -484,14 +578,17 @@ export class RoastingService {
         where: { roastingJobId: jobId },
       });
 
-      // Cancel the job
-      const cancelledJob = await tx.roastingJob.update({
+      // Read cancelled job for response
+      const cancelledJob = await tx.roastingJob.findUnique({
         where: { id: jobId },
-        data: { status: 'CANCELLED' },
         include: {
           coffee_origins: true,
         },
       });
+
+      if (!cancelledJob) {
+        throw new NotFoundException('Roasting job not found after cancellation');
+      }
 
       return {
         success: true,

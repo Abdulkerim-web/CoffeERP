@@ -11,6 +11,7 @@ describe('RoastingService - Production Loop', () => {
     roastingBatch: {
       findUnique: jest.fn(),
       update: jest.fn(),
+      updateMany: jest.fn(),  // PHASE 3: Added for conditional status update
       count: jest.fn(),
     },
     roastingJob: {
@@ -25,7 +26,9 @@ describe('RoastingService - Production Loop', () => {
       count: jest.fn(),
       create: jest.fn(),
       findMany: jest.fn(),
+      findUnique: jest.fn(),  // PHASE 3: Added for error handling
       update: jest.fn(),
+      updateMany: jest.fn(),  // PHASE 3: Added for conditional atomic updates
     },
     inventoryLedger: {
       create: jest.fn(),
@@ -77,6 +80,9 @@ describe('RoastingService - Production Loop', () => {
           coffee_origins: { name: 'Ethiopian Yirgacheffe' },
         },
       });
+
+      // Mock updateMany to return success (status update happens before validation)
+      mockPrismaService.roastingBatch.updateMany.mockResolvedValue({ count: 1 });
 
       mockPrismaService.$transaction.mockImplementation((callback) => {
         return callback(mockPrismaService);
@@ -157,10 +163,12 @@ describe('RoastingService - Production Loop', () => {
       const mockTransaction = jest.fn((callback) => {
         return callback({
           inventoryLot: {
-            update: jest.fn((data) => {
-              greenLotUpdated = true;
-              // Phase 2: Verify physical and reserved consumption
-              return Promise.resolve({});
+            updateMany: jest.fn((params) => {
+              // PHASE 3: Verify conditional atomic update was called
+              if (params.where?.id && params.where?.totalWeightKg?.gte && params.where?.reservedWeightKg?.gte) {
+                greenLotUpdated = true;
+              }
+              return Promise.resolve({ count: 1 });
             }),
             findUnique: jest.fn((params) => {
               if (params.select?.totalWeightKg) {
@@ -189,14 +197,9 @@ describe('RoastingService - Production Loop', () => {
             }),
           },
           roastingBatch: {
-            update: jest.fn(() =>
-              Promise.resolve({
-                ...mockBatch,
-                status: 'COMPLETED',
-                outputLotId: 'output-lot-1',
-                yieldPercent: 86,
-              })
-            ),
+            updateMany: jest.fn(() => Promise.resolve({ count: 1 })),
+            update: jest.fn(() => Promise.resolve({ ...mockBatch, status: 'COMPLETED', outputLotId: 'output-lot-1', yieldPercent: 86 })),
+            findUnique: jest.fn(() => Promise.resolve({ ...mockBatch, status: 'COMPLETED', outputLotId: 'output-lot-1', yieldPercent: 86 })),
           },
           roastingJob: {
             update: jest.fn(() => Promise.resolve({})),
@@ -286,17 +289,16 @@ describe('RoastingService - Production Loop', () => {
       const mockTransaction = jest.fn((callback) => {
         return callback({
           inventoryLot: {
-            update: jest.fn((data) => {
-              if (data.where.id === 'lot1') {
+            updateMany: jest.fn((params) => {
+              // Track which lot is being deducted
+              if (params.where.id === 'lot1') {
                 lot1Deducted = true;
                 deductionOrder.push('lot1');
-                // Phase 2: Consumes physical and reserved
-              } else if (data.where.id === 'lot2') {
+              } else if (params.where.id === 'lot2') {
                 lot2Deducted = true;
                 deductionOrder.push('lot2');
-                // Phase 2: Consumes physical and reserved
               }
-              return Promise.resolve({});
+              return Promise.resolve({ count: 1 });
             }),
             findUnique: jest.fn((params) => {
               if (params.select?.totalWeightKg) {
@@ -323,12 +325,9 @@ describe('RoastingService - Production Loop', () => {
             create: jest.fn(() => Promise.resolve({})),
           },
           roastingBatch: {
-            update: jest.fn(() =>
-              Promise.resolve({
-                ...mockBatch,
-                status: 'COMPLETED',
-              })
-            ),
+            updateMany: jest.fn(() => Promise.resolve({ count: 1 })),
+            update: jest.fn(() => Promise.resolve({ ...mockBatch, status: 'COMPLETED' })),
+            findUnique: jest.fn(() => Promise.resolve({ ...mockBatch, status: 'COMPLETED' })),
           },
           roastingJob: {
             update: jest.fn(() => Promise.resolve({})),
@@ -406,7 +405,7 @@ describe('RoastingService - Production Loop', () => {
       const mockTransaction = jest.fn((callback) => {
         return callback({
           inventoryLot: {
-            update: jest.fn(() => Promise.resolve({})),
+            updateMany: jest.fn(() => Promise.resolve({ count: 1 })),
             findUnique: jest.fn((params) => {
               if (params.select?.totalWeightKg) {
                 // After consuming 100kg: 200 - 100 = 100kg
@@ -426,6 +425,7 @@ describe('RoastingService - Production Loop', () => {
             create: jest.fn(() => Promise.resolve({})),
           },
           roastingBatch: {
+            updateMany: jest.fn(() => Promise.resolve({ count: 1 })),
             update: jest.fn(() =>
               Promise.resolve({
                 ...mockBatch,
@@ -433,6 +433,7 @@ describe('RoastingService - Production Loop', () => {
                 yieldPercent: 80, // BELOW MINIMUM
               })
             ),
+            findUnique: jest.fn(() => Promise.resolve({ ...mockBatch, status: 'COMPLETED' })),
           },
           roastingJob: {
             update: jest.fn(() => Promise.resolve({})),
@@ -506,6 +507,7 @@ describe('RoastingService - Production Loop', () => {
         return callback({
           inventoryLot: {
             update: jest.fn(() => Promise.resolve({})),
+            updateMany: jest.fn(() => Promise.resolve({ count: 0 })), // Atomic update fails
             findUnique: jest.fn((params) => {
               if (params.select?.totalWeightKg) {
                 return Promise.resolve({ totalWeightKg: 60 });
@@ -520,6 +522,8 @@ describe('RoastingService - Production Loop', () => {
           },
           roastingBatch: {
             update: jest.fn(),
+            updateMany: jest.fn(() => Promise.resolve({ count: 1 })),
+            findUnique: jest.fn(() => Promise.resolve(mockBatch)),
           },
           roastingJob: {
             update: jest.fn(),
@@ -589,14 +593,16 @@ describe('RoastingService - Production Loop', () => {
       const mockTransaction = jest.fn((callback) => {
         return callback({
           inventoryLot: {
-            update: jest.fn((params) => {
+            updateMany: jest.fn((params) => {
               // PHASE 2 VERIFICATION: Consume physical AND reserved
               inventoryUpdateVerified = 
                 params.data.totalWeightKg?.decrement === 200 &&
                 params.data.reservedWeightKg?.decrement === 200 &&
-                params.data.availableWeightKg === undefined; // NOT touched
+                params.data.availableWeightKg === undefined && // NOT touched
+                params.where.totalWeightKg?.gte === 200 &&  // Guard
+                params.where.reservedWeightKg?.gte === 200;  // Guard
               
-              return Promise.resolve({});
+              return Promise.resolve({ count: 1 });
             }),
             findUnique: jest.fn((params) => {
               if (params.select?.totalWeightKg) {
@@ -623,7 +629,9 @@ describe('RoastingService - Production Loop', () => {
             }),
           },
           roastingBatch: {
+            updateMany: jest.fn(() => Promise.resolve({ count: 1 })),
             update: jest.fn(() => Promise.resolve({ ...mockBatch, status: 'COMPLETED' })),
+            findUnique: jest.fn(() => Promise.resolve({ ...mockBatch, status: 'COMPLETED' })),
           },
           roastingJob: {
             update: jest.fn(() => Promise.resolve({})),
@@ -711,17 +719,20 @@ describe('RoastingService - Production Loop', () => {
             }),
           },
           inventoryLot: {
-            update: jest.fn((params) => {
-              // VERIFY RESERVATION ACCOUNTING
-              const decrement = params.data.availableWeightKg?.decrement || 0;
-              const increment = params.data.reservedWeightKg?.increment || 0;
-              reservations.push({
-                lotId: params.where.id,
-                available: decrement,
-                reserved: increment,
-              });
-              return Promise.resolve({});
+            updateMany: jest.fn((params) => {
+              // PHASE 3: Verify conditional atomic reservation
+              if (params.where?.id && params.where?.availableWeightKg?.gte) {
+                const decrement = params.data.availableWeightKg?.decrement || 0;
+                const increment = params.data.reservedWeightKg?.increment || 0;
+                reservations.push({
+                  lotId: params.where.id,
+                  available: decrement,
+                  reserved: increment,
+                });
+              }
+              return Promise.resolve({ count: 1 });  // Success
             }),
+            findUnique: jest.fn(() => Promise.resolve({})),
           },
         });
       });
@@ -804,16 +815,20 @@ describe('RoastingService - Production Loop', () => {
                   reserved: reservedChange.decrement,
                 });
               }
-              // Check if this is a reserve (decrement available, increment reserved)
-              else if (availableChange?.decrement && reservedChange?.increment) {
-                reserves.push({
-                  lotId: params.where.id,
-                  available: availableChange.decrement,
-                  reserved: reservedChange.increment,
-                });
-              }
               return Promise.resolve({});
             }),
+            updateMany: jest.fn((params) => {
+              // Check if this is a reserve (atomic with guard)
+              if (params.where?.availableWeightKg?.gte && params.data.availableWeightKg?.decrement) {
+                reserves.push({
+                  lotId: params.where.id,
+                  available: params.data.availableWeightKg.decrement,
+                  reserved: params.data.reservedWeightKg.increment,
+                });
+              }
+              return Promise.resolve({ count: 1 });
+            }),
+            findUnique: jest.fn(() => Promise.resolve({})),
           },
         });
       });
@@ -888,6 +903,8 @@ describe('RoastingService - Production Loop', () => {
           },
           inventoryLot: {
             update: jest.fn(() => Promise.resolve({})),
+            updateMany: jest.fn(() => Promise.resolve({ count: 1 })),
+            findUnique: jest.fn(() => Promise.resolve({})),
           },
         });
       });
@@ -977,7 +994,7 @@ describe('RoastingService - Production Loop', () => {
     });
 
     it('should REJECT when quantity exceeds available inventory', async () => {
-      // Arrange
+      // Arrange: PHASE 3 - Test atomic reservation failure
       const mockJob = {
         id: 'job1',
         originId: 'origin1',
@@ -993,6 +1010,8 @@ describe('RoastingService - Production Loop', () => {
           type: 'GREEN',
           originId: 'origin1',
           availableWeightKg: 50, // Only 50kg available
+          reservedWeightKg: 10,
+          totalWeightKg: 60,
           coffee_origins: { name: 'Ethiopian' },
         },
       ];
@@ -1000,12 +1019,39 @@ describe('RoastingService - Production Loop', () => {
       mockPrismaService.roastingJob.findUnique.mockResolvedValue(mockJob);
       mockPrismaService.inventoryLot.findMany.mockResolvedValue(mockLots);
 
-      // Act & Assert
+      const mockTransaction = jest.fn((callback) => {
+        return callback({
+          roastingJobLot: {
+            findMany: jest.fn(() => Promise.resolve([])),
+            deleteMany: jest.fn(() => Promise.resolve({})),
+            create: jest.fn(),
+          },
+          inventoryLot: {
+            updateMany: jest.fn(() => Promise.resolve({ count: 0 })),  // Atomic guard fails
+            findUnique: jest.fn(() => Promise.resolve({
+              lotNo: 'LOT-2026-0001',
+              availableWeightKg: 50,
+              reservedWeightKg: 10,
+              totalWeightKg: 60,
+            })),
+          },
+        });
+      });
+
+      mockPrismaService.$transaction.mockImplementation(mockTransaction);
+
+      // Act & Assert - Should fail with atomic guard error
       await expect(
         service.assignLotsToJob('job1', [
           { lotId: 'lot1', quantityKg: 100 }, // Trying to allocate 100kg
         ])
-      ).rejects.toThrow('only has 50 kg available');
+      ).rejects.toThrow('Insufficient available inventory');
+
+      await expect(
+        service.assignLotsToJob('job1', [
+          { lotId: 'lot1', quantityKg: 100 },
+        ])
+      ).rejects.toThrow('Available: 50 kg');
     });
   });
 
@@ -1037,6 +1083,15 @@ describe('RoastingService - Production Loop', () => {
 
       const mockTransaction = jest.fn((callback) => {
         return callback({
+          roastingJob: {
+            updateMany: jest.fn(() => Promise.resolve({ count: 1 })),  // Success
+            findUnique: jest.fn(() => Promise.resolve({
+              id: 'job1',
+              jobNo: 'RJ-2026-001',
+              status: 'CANCELLED',
+              coffee_origins: { name: 'Ethiopian' },
+            })),
+          },
           inventoryLot: {
             update: jest.fn((params) => {
               releases.push({
@@ -1046,19 +1101,11 @@ describe('RoastingService - Production Loop', () => {
               });
               return Promise.resolve({});
             }),
+            updateMany: jest.fn(() => Promise.resolve({ count: 1 })),
+            findUnique: jest.fn(() => Promise.resolve({})),
           },
           roastingJobLot: {
             deleteMany: jest.fn(() => Promise.resolve({})),
-          },
-          roastingJob: {
-            update: jest.fn(() =>
-              Promise.resolve({
-                id: 'job1',
-                jobNo: 'RJ-2026-001',
-                status: 'CANCELLED',
-                coffee_origins: { name: 'Ethiopian' },
-              })
-            ),
           },
         });
       });
@@ -1111,6 +1158,53 @@ describe('RoastingService - Production Loop', () => {
       );
     });
 
+    it('[PHASE 3] should REJECT duplicate cancellation attempts', async () => {
+      // Arrange: PHASE 3 - Test atomic cancellation guard
+      const mockJob = {
+        id: 'job1',
+        jobNo: 'RJ-2026-001',
+        status: 'SCHEDULED',
+        roasting_job_lots: [
+          {
+            inventoryLotId: 'lot1',
+            quantityKg: 60,
+            inventory_lots: { lotNo: 'LOT-2026-0001' },
+          },
+        ],
+        roasting_batches: [],
+      };
+
+      mockPrismaService.roastingJob.findUnique.mockResolvedValue(mockJob);
+
+      const mockTransaction = jest.fn((callback) => {
+        return callback({
+          roastingJob: {
+            updateMany: jest.fn(() => Promise.resolve({ count: 0 })),  // Atomic guard fails - already cancelled
+            findUnique: jest.fn(() => Promise.resolve({
+              status: 'CANCELLED',
+              jobNo: 'RJ-2026-001',
+            })),
+          },
+          inventoryLot: {
+            update: jest.fn(),
+            updateMany: jest.fn(() => Promise.resolve({ count: 1 })),
+            findUnique: jest.fn(() => Promise.resolve({})),
+          },
+          roastingJobLot: {
+            deleteMany: jest.fn(() => Promise.resolve({})),
+          },
+        });
+      });
+
+      mockPrismaService.$transaction.mockImplementation(mockTransaction);
+
+      // Act & Assert - Should fail with atomic guard error
+      await expect(
+        service.cancelRoastingJob('job1')
+      ).rejects.toThrow('has already been cancelled');
+    });
+
+
     it('should handle cancellation with no assignments', async () => {
       // Arrange: Job with no lot assignments
       const mockJob = {
@@ -1125,21 +1219,22 @@ describe('RoastingService - Production Loop', () => {
 
       const mockTransaction = jest.fn((callback) => {
         return callback({
+          roastingJob: {
+            updateMany: jest.fn(() => Promise.resolve({ count: 1 })),
+            findUnique: jest.fn(() => Promise.resolve({
+              id: 'job1',
+              jobNo: 'RJ-2026-001',
+              status: 'CANCELLED',
+              coffee_origins: { name: 'Ethiopian' },
+            })),
+          },
           inventoryLot: {
             update: jest.fn(),
+            updateMany: jest.fn(() => Promise.resolve({ count: 1 })),
+            findUnique: jest.fn(() => Promise.resolve({})),
           },
           roastingJobLot: {
             deleteMany: jest.fn(() => Promise.resolve({})),
-          },
-          roastingJob: {
-            update: jest.fn(() =>
-              Promise.resolve({
-                id: 'job1',
-                jobNo: 'RJ-2026-001',
-                status: 'CANCELLED',
-                coffee_origins: { name: 'Ethiopian' },
-              })
-            ),
           },
         });
       });

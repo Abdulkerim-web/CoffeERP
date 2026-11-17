@@ -11,6 +11,7 @@ describe('PackagingService - Inventory Integration', () => {
     packingJob: {
       findUnique: jest.fn(),
       update: jest.fn(),
+      updateMany: jest.fn(),
       count: jest.fn(),
       findMany: jest.fn(),
     },
@@ -18,6 +19,8 @@ describe('PackagingService - Inventory Integration', () => {
       count: jest.fn(),
       create: jest.fn(),
       update: jest.fn(),
+      updateMany: jest.fn(),
+      findUnique: jest.fn(),
     },
     inventoryLedger: {
       create: jest.fn(),
@@ -137,10 +140,12 @@ describe('PackagingService - Inventory Integration', () => {
       const mockTransaction = jest.fn((callback) => {
         return callback({
           inventoryLot: {
-            update: jest.fn((params) => {
-              roastedLotUpdated = true;
-              // Phase 2: Verify physical and available consumption
-              return Promise.resolve({});
+            updateMany: jest.fn((params) => {
+              // PHASE 3: Verify conditional atomic update parameters
+              if (params.where?.id && params.where?.totalWeightKg?.gte && params.where?.availableWeightKg?.gte) {
+                roastedLotUpdated = true;
+              }
+              return Promise.resolve({ count: 1 });  // Success
             }),
             findUnique: jest.fn((params) => {
               if (params.select?.totalWeightKg) {
@@ -169,12 +174,8 @@ describe('PackagingService - Inventory Integration', () => {
             }),
           },
           packingJob: {
-            update: jest.fn(() =>
-              Promise.resolve({
-                ...mockJob,
-                status: 'COMPLETED',
-              })
-            ),
+            updateMany: jest.fn(() => Promise.resolve({ count: 1 })),
+            findUnique: jest.fn(() => Promise.resolve({ ...mockJob, status: 'COMPLETED' })),
           },
           user: {
             findMany: jest.fn(() => Promise.resolve([])),
@@ -239,6 +240,7 @@ describe('PackagingService - Inventory Integration', () => {
         return callback({
           inventoryLot: {
             update: jest.fn(() => Promise.resolve({})),
+            updateMany: jest.fn(() => Promise.resolve({ count: 1 })),
             findUnique: jest.fn((params) => {
               if (params.select?.totalWeightKg) {
                 return Promise.resolve({ totalWeightKg: 75 });  // Remaining after 25kg consumption
@@ -259,6 +261,8 @@ describe('PackagingService - Inventory Integration', () => {
           },
           packingJob: {
             update: jest.fn(() => Promise.resolve({ ...mockJob })),
+            updateMany: jest.fn(() => Promise.resolve({ count: 1 })),
+            findUnique: jest.fn(() => Promise.resolve({ ...mockJob, status: 'COMPLETED' })),
           },
           user: {
             findMany: jest.fn(() => Promise.resolve([])),
@@ -314,10 +318,15 @@ describe('PackagingService - Inventory Integration', () => {
       const mockTransaction = jest.fn((callback) => {
         return callback({
           inventoryLot: {
-            update: jest.fn(),
+            updateMany: jest.fn(() => Promise.resolve({ count: 0 })), // Atomic update fails
             findUnique: jest.fn((params) => {
-              if (params.select?.totalWeightKg) {
-                return Promise.resolve({ totalWeightKg: 0 });  // Would be depleted
+              if (params.select?.totalWeightKg || params.select?.lotNo) {
+                // Return current lot details for error message
+                return Promise.resolve({ 
+                  lotNo: 'LOT-2026-0100',
+                  totalWeightKg: 150,
+                  availableWeightKg: 50 
+                });
               }
               return Promise.resolve({});
             }),
@@ -328,7 +337,8 @@ describe('PackagingService - Inventory Integration', () => {
             create: jest.fn(() => Promise.resolve({})),
           },
           packingJob: {
-            update: jest.fn(),
+            updateMany: jest.fn(() => Promise.resolve({ count: 1 })),
+            findUnique: jest.fn(() => Promise.resolve(mockJob)),
           },
           user: {
             findMany: jest.fn(() => Promise.resolve([])),
@@ -344,7 +354,7 @@ describe('PackagingService - Inventory Integration', () => {
       // Act & Assert - Should fail on insufficient available, not total
       await expect(
         service.complete('job1', { warehouseId: 'wh1' })
-      ).rejects.toThrow('Insufficient available roasted coffee');
+      ).rejects.toThrow('Insufficient roasted coffee');
 
       await expect(
         service.complete('job1', { warehouseId: 'wh1' })
@@ -389,6 +399,7 @@ describe('PackagingService - Inventory Integration', () => {
         return callback({
           inventoryLot: {
             update: jest.fn(() => Promise.resolve({})),
+            updateMany: jest.fn(() => Promise.resolve({ count: 1 })),
             findUnique: jest.fn((params) => {
               if (params.select?.totalWeightKg) {
                 return Promise.resolve({ totalWeightKg: 80 });  // 200 - 120
@@ -412,6 +423,8 @@ describe('PackagingService - Inventory Integration', () => {
           },
           packingJob: {
             update: jest.fn(() => Promise.resolve({ ...mockJob })),
+            updateMany: jest.fn(() => Promise.resolve({ count: 1 })),
+            findUnique: jest.fn(() => Promise.resolve({ ...mockJob, status: 'COMPLETED' })),
           },
           user: {
             findMany: jest.fn(() => Promise.resolve([])),
@@ -473,14 +486,16 @@ describe('PackagingService - Inventory Integration', () => {
       const mockTransaction = jest.fn((callback) => {
         return callback({
           inventoryLot: {
-            update: jest.fn((params) => {
+            updateMany: jest.fn((params) => {
               // PHASE 2 VERIFICATION: Consume physical AND available (not reserved)
               inventoryUpdateVerified = 
                 params.data.totalWeightKg?.decrement === 80 &&
                 params.data.availableWeightKg?.decrement === 80 &&
-                params.data.reservedWeightKg === undefined; // NOT touched
+                params.data.reservedWeightKg === undefined && // NOT touched
+                params.where.totalWeightKg?.gte === 80 &&  // Guard
+                params.where.availableWeightKg?.gte === 80;  // Guard
               
-              return Promise.resolve({});
+              return Promise.resolve({ count: 1 });
             }),
             findUnique: jest.fn((params) => {
               if (params.select?.totalWeightKg) {
@@ -507,7 +522,8 @@ describe('PackagingService - Inventory Integration', () => {
             }),
           },
           packingJob: {
-            update: jest.fn(() => Promise.resolve({ ...mockJob, status: 'COMPLETED' })),
+            updateMany: jest.fn(() => Promise.resolve({ count: 1 })),
+            findUnique: jest.fn(() => Promise.resolve({ ...mockJob, status: 'COMPLETED' })),
           },
           user: {
             findMany: jest.fn(() => Promise.resolve([])),
