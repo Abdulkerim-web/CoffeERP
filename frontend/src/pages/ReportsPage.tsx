@@ -188,6 +188,7 @@ export default function ReportsPage() {
     return Object.entries(m).map(([grade,kg])=>({ grade, kg }));
   })();
 
+  // Processing Method inventory chart - NOTE: processingMethod (WASHED/NATURAL/HONEY) is a green coffee characteristic, not a production operation
   const invByMethod = (() => {
     const m: Record<string,number> = {};
     lots.forEach((l:any) => { const p=l.processingMethod??'Unknown'; m[p]=(m[p]||0)+(l.availableWeightKg||0); });

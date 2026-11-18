@@ -229,7 +229,7 @@ export default function FarmMapPage() {
             { icon:'🏭', label:'Supplier', sub:'Purchase order\nPrice per kg', color:'#6366f1' },
             { icon:'📥', label:'Receiving', sub:'Weight check\nInitial inspection', color:'#f97316' },
             { icon:'🔬', label:'Quality', sub:'Grade, moisture\nDefect count', color:'#f59e0b' },
-            { icon:'⚙️', label:'Processing', sub:'Washed/Natural\nYield tracking', color:'#ec4899' },
+            // Processing step removed - deprecated in Phase 2C (green coffee processing is a characteristic, not a production operation)
             { icon:'🔥', label:'Roasting', sub:'Profile, temp\nTime & yield', color:'#ef4444' },
             { icon:'📦', label:'Packaging', sub:'Weight, label\nBatch no.', color:'#8b5cf6' },
             { icon:'🚚', label:'Delivery', sub:'Driver, route\nTimestamp', color:'#06b6d4' },
