@@ -27,7 +27,8 @@ export class PurchasingRequestsService {
     const count = await this.prisma.purchaseRequest.count();
     const requestNo = `PR-${new Date().getFullYear()}-${String(count + 1).padStart(4, '0')}`;
 
-    const request = await this.prisma.purchaseRequest.create({
+    // Create the purchase request
+    const createdRequest = await this.prisma.purchaseRequest.create({
       data: {
         requestNo,
         supplierId: data.supplierId,
@@ -45,6 +46,11 @@ export class PurchasingRequestsService {
         paymentTerms: data.paymentTerms,
         supplierStatus: 'PENDING',
       },
+    });
+
+    // Fetch the created request with relations
+    const request = await this.prisma.purchaseRequest.findUnique({
+      where: { id: createdRequest.id },
       include: {
         suppliers: true,
         coffee_origins: true,
@@ -53,6 +59,10 @@ export class PurchasingRequestsService {
         },
       },
     });
+
+    if (!request) {
+      throw new NotFoundException('Failed to retrieve created purchase request');
+    }
 
     // Notify supplier about new purchase request
     if (request.suppliers.userId) {

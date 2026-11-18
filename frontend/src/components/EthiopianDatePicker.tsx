@@ -186,19 +186,30 @@ const EthiopianDatePicker: React.FC<EthiopianDatePickerProps> = ({
 
     // Convert to Gregorian to check if within bounds
     const gregorianDate = ethiopianToGregorian(ethDate);
+    
+    // Normalize dates to midnight for comparison (date-only, ignore time)
+    const gregorianMidnight = new Date(gregorianDate.getFullYear(), gregorianDate.getMonth(), gregorianDate.getDate());
 
     // Check if date is within allowed range
-    if (minDate && gregorianDate < minDate) {
-      return; // Don't select dates before minDate
+    if (minDate) {
+      const minMidnight = new Date(minDate.getFullYear(), minDate.getMonth(), minDate.getDate());
+      if (gregorianMidnight < minMidnight) {
+        return; // Don't select dates before minDate
+      }
     }
-    if (maxDate && gregorianDate > maxDate) {
-      return; // Don't select dates after maxDate
+    if (maxDate) {
+      const maxMidnight = new Date(maxDate.getFullYear(), maxDate.getMonth(), maxDate.getDate());
+      if (gregorianMidnight > maxMidnight) {
+        return; // Don't select dates after maxDate
+      }
     }
 
     setSelectedEthiopianDate(ethDate);
     
     // Convert to ISO string and call onChange
-    const isoString = gregorianDate.toISOString();
+    // Use midnight UTC to avoid timezone issues
+    const isoDate = new Date(Date.UTC(gregorianDate.getFullYear(), gregorianDate.getMonth(), gregorianDate.getDate()));
+    const isoString = isoDate.toISOString();
     onChange(isoString);
     setIsOpen(false);
   };
@@ -229,15 +240,24 @@ const EthiopianDatePicker: React.FC<EthiopianDatePickerProps> = ({
     };
 
     const gregorianDate = ethiopianToGregorian(ethDate);
+    
+    // Normalize dates to midnight for comparison (date-only, ignore time)
+    const gregorianMidnight = new Date(gregorianDate.getFullYear(), gregorianDate.getMonth(), gregorianDate.getDate());
 
     // Disable if before minDate
-    if (minDate && gregorianDate < minDate) {
-      return true;
+    if (minDate) {
+      const minMidnight = new Date(minDate.getFullYear(), minDate.getMonth(), minDate.getDate());
+      if (gregorianMidnight < minMidnight) {
+        return true;
+      }
     }
 
     // Disable if after maxDate
-    if (maxDate && gregorianDate > maxDate) {
-      return true;
+    if (maxDate) {
+      const maxMidnight = new Date(maxDate.getFullYear(), maxDate.getMonth(), maxDate.getDate());
+      if (gregorianMidnight > maxMidnight) {
+        return true;
+      }
     }
 
     return false;
