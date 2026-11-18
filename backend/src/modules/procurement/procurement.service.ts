@@ -35,6 +35,39 @@ export class ProcurementService {
     const req = await this.prisma.purchaseRequest.findUnique({ where: { id } });
     if (!req) throw new NotFoundException('Purchase request not found.');
     if (req.status !== 'PENDING') throw new BadRequestException('Only pending requests can be approved.');
+    
+    // CRITICAL: Prevent approval before supplier acceptance
+    if (!req.supplierStatus || req.supplierStatus === 'PENDING') {
+      throw new BadRequestException(
+        'Cannot approve: Supplier has not responded yet. Wait for supplier to accept the request.'
+      );
+    }
+    
+    if (req.supplierStatus === 'REJECTED') {
+      throw new BadRequestException(
+        'Cannot approve: Supplier has rejected this request.'
+      );
+    }
+    
+    if (req.supplierStatus === 'COUNTERPROPOSED') {
+      throw new BadRequestException(
+        'Cannot approve: Supplier has submitted a counterproposal. Please review and accept/reject the counterproposal first.'
+      );
+    }
+    
+    if (req.supplierStatus === 'COUNTER_REJECTED') {
+      throw new BadRequestException(
+        'Cannot approve: The counterproposal was rejected. Request cannot proceed.'
+      );
+    }
+    
+    // Only allow approval if supplierStatus === 'ACCEPTED'
+    if (req.supplierStatus !== 'ACCEPTED') {
+      throw new BadRequestException(
+        'Cannot approve: Supplier must explicitly accept the final terms before manager approval.'
+      );
+    }
+    
     return this.prisma.purchaseRequest.update({
       where: { id },
       data: { status: 'APPROVED', approvedById, approvedAt: new Date() },
@@ -58,17 +91,32 @@ export class ProcurementService {
     });
     if (!req) throw new NotFoundException('Purchase request not found.');
     if (req.status !== 'APPROVED') throw new BadRequestException('Request must be approved first.');
+    
+    // CRITICAL: Verify supplier accepted before creating PO
+    if (req.supplierStatus !== 'ACCEPTED') {
+      throw new BadRequestException(
+        'Cannot create Purchase Order: Supplier must accept the request before PO creation.'
+      );
+    }
+    
     if (req.purchase_orders) throw new BadRequestException('Purchase order already created for this request.');
+    
     const count = await this.prisma.purchaseOrder.count();
     const orderNo = `PO-${new Date().getFullYear()}-${String(count + 1).padStart(3, '0')}`;
+    
+    // Use final agreed terms (negotiated if counterproposal was accepted)
+    const finalQuantityKg = req.quantityKg; // Already updated by acceptCounterproposal if applicable
+    const finalPricePerKg = req.estimatedPricePerKg; // Already updated by acceptCounterproposal if applicable
+    const finalTotalAmount = finalQuantityKg * finalPricePerKg;
+    
     return this.prisma.purchaseOrder.create({
       data: {
         orderNo,
         supplierId: req.supplierId,
         purchaseRequestId: req.id,
-        quantityKg: req.quantityKg,
-        agreedPricePerKg: req.estimatedPricePerKg,
-        totalAmount: req.totalEstimated,
+        quantityKg: finalQuantityKg,
+        agreedPricePerKg: finalPricePerKg,
+        totalAmount: finalTotalAmount,
       },
       include: { suppliers: true, purchase_requests: true },
     });

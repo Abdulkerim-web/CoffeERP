@@ -63,6 +63,30 @@ export class PurchasingRequestsController {
     return { success: true, data, message: 'Statistics retrieved' };
   }
 
+  @Put('manager/:id/approve')
+  @Roles(UserRole.GENERAL_MANAGER, UserRole.OPERATIONS_MANAGER)
+  @ApiOperation({ summary: 'Final manager approval (only after supplier acceptance)' })
+  async approveRequest(@Param('id') id: string, @Request() req: any) {
+    const data = await this.service.managerApproveRequest(id, req.user.userId);
+    return { success: true, data, message: 'Request approved successfully' };
+  }
+
+  @Put('manager/:id/reject')
+  @Roles(UserRole.GENERAL_MANAGER, UserRole.OPERATIONS_MANAGER)
+  @ApiOperation({ summary: 'Manager reject request' })
+  async managerRejectRequest(@Param('id') id: string, @Request() req: any, @Body() body: any) {
+    const data = await this.service.managerRejectRequest(id, req.user.userId, body.reason);
+    return { success: true, data, message: 'Request rejected' };
+  }
+
+  @Post('manager/:id/create-purchase-order')
+  @Roles(UserRole.GENERAL_MANAGER, UserRole.OPERATIONS_MANAGER)
+  @ApiOperation({ summary: 'Create official Purchase Order from approved request' })
+  async createPurchaseOrder(@Param('id') id: string) {
+    const data = await this.service.createPurchaseOrder(id);
+    return { success: true, data, message: 'Purchase Order created successfully' };
+  }
+
   // ===== SUPPLIER ENDPOINTS =====
 
   @Get('supplier/my-requests')
@@ -92,7 +116,7 @@ export class PurchasingRequestsController {
   @Put('supplier/:id/reject')
   @Roles(UserRole.SUPPLIER)
   @ApiOperation({ summary: 'Reject purchasing request' })
-  async rejectRequest(@Request() req: any, @Param('id') id: string, @Body() body: any) {
+  async supplierRejectRequest(@Request() req: any, @Param('id') id: string, @Body() body: any) {
     const data = await this.service.rejectRequest(req.user.userId, id, body.reason);
     return { success: true, data, message: 'Request rejected' };
   }

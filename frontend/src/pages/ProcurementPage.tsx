@@ -12,14 +12,24 @@ export default function ProcurementPage() {
   const [loading, setLoad]    = useState(true);
   const [open, setOpen]       = useState(false);
   const [saving, setSave]     = useState(false);
-  const [form, setForm]       = useState({ supplierId:'', originId:'', quantityKg:500, estimatedPricePerKg:120, notes:'' });
+  const [form, setForm]       = useState({ 
+    supplierId:'', 
+    originId:'', 
+    quantityKg:500, 
+    estimatedPricePerKg:120, 
+    notes:'',
+    responseDeadline:'',
+    qualityRequirements:'',
+    deliveryLocation:'',
+    paymentTerms:''
+  });
 
   useEffect(()=>{ load(); },[]);
   async function load() {
     setLoad(true);
     try {
       const [r, s, o] = await Promise.all([
-        api.get('/procurement/requests'),
+        api.get('/purchasing-requests/manager/all'),
         api.get('/suppliers'),
         api.get('/inventory/origins'),
       ]);
@@ -31,16 +41,38 @@ export default function ProcurementPage() {
   async function submit(e: React.FormEvent) {
     e.preventDefault(); setSave(true);
     try {
-      await api.post('/procurement/requests', { ...form, quantityKg:Number(form.quantityKg), estimatedPricePerKg:Number(form.estimatedPricePerKg) });
+      const payload = {
+        ...form,
+        quantityKg: Number(form.quantityKg),
+        estimatedPricePerKg: Number(form.estimatedPricePerKg),
+        responseDeadline: form.responseDeadline ? new Date(form.responseDeadline).toISOString() : undefined,
+      };
+      await api.post('/purchasing-requests', payload);
       setOpen(false); load(); resetForm();
     } catch (err:any) { alert(err?.response?.data?.message ?? 'Failed to submit request'); }
     finally { setSave(false); }
   }
   async function approve(id: string) {
-    try { await api.put(`/procurement/requests/${id}/approve`); load(); }
-    catch (err:any) { alert(err?.response?.data?.message ?? 'Failed'); }
+    try { 
+      await api.put(`/purchasing-requests/manager/${id}/approve`); 
+      load(); 
+    } catch (err:any) { 
+      alert(err?.response?.data?.message ?? 'Failed to approve. Ensure supplier has accepted first.'); 
+    }
   }
-  function resetForm() { setForm({ supplierId:'', originId:'', quantityKg:500, estimatedPricePerKg:120, notes:'' }); }
+  function resetForm() { 
+    setForm({ 
+      supplierId:'', 
+      originId:'', 
+      quantityKg:500, 
+      estimatedPricePerKg:120, 
+      notes:'',
+      responseDeadline:'',
+      qualityRequirements:'',
+      deliveryLocation:'',
+      paymentTerms:''
+    }); 
+  }
   const f = (k:string,v:any) => setForm(p=>({...p,[k]:v}));
 
   const totalKg  = data.reduce((s:number,r:any)=>s+(r.quantityKg||0),0);
@@ -70,19 +102,23 @@ export default function ProcurementPage() {
           {loading ? <div style={{ padding:'3rem', textAlign:'center', color:'var(--text-muted)' }}>Loading...</div> :
            data.length===0 ? <div style={{ padding:'3rem', textAlign:'center', color:'var(--text-muted)' }}>No purchase requests. Click "+ New Request".</div> : (
             <table style={{ width:'100%', borderCollapse:'collapse' }}>
-              <thead><tr>{['Request No','Supplier','Origin','Qty (kg)','Price/kg','Total Est.','Status','Actions'].map(h=><th key={h} style={th}>{h}</th>)}</tr></thead>
+              <thead><tr>{['Request No','Supplier','Origin','Qty (kg)','Price/kg','Total Est.','Supplier Status','Status','Actions'].map(h=><th key={h} style={th}>{h}</th>)}</tr></thead>
               <tbody>{data.map((r:any)=>(
                 <tr key={r.id} onMouseEnter={e=>{(e.currentTarget as HTMLElement).style.background='rgba(255,255,255,0.03)'}} onMouseLeave={e=>{(e.currentTarget as HTMLElement).style.background='transparent'}}>
                   <td style={{...td,color:'#6366f1',fontWeight:700,fontSize:'0.75rem'}}>{r.requestNo}</td>
-                  <td style={{...td,fontWeight:600,color:'var(--text-primary)'}}>{r.supplier?.name||'—'}</td>
-                  <td style={td}>{r.origin?.name||'—'}</td>
+                  <td style={{...td,fontWeight:600,color:'var(--text-primary)'}}>{r.suppliers?.name||'—'}</td>
+                  <td style={td}>{r.coffee_origins?.name||'—'}</td>
                   <td style={{...td,color:'#10b981',fontWeight:700}}>{(r.quantityKg||0).toLocaleString()}</td>
                   <td style={td}>ETB {r.estimatedPricePerKg}</td>
                   <td style={{...td,color:'#f59e0b',fontWeight:700}}>ETB {(r.totalEstimated||0).toLocaleString()}</td>
+                  <td style={td}><Badge status={r.supplierStatus||'PENDING'}/></td>
                   <td style={td}><Badge status={r.status}/></td>
                   <td style={td}>
-                    {r.status==='PENDING' && (
+                    {r.status==='PENDING' && r.supplierStatus==='ACCEPTED' && (
                       <button onClick={()=>approve(r.id)} style={{ padding:'4px 10px', fontSize:10, fontWeight:700, borderRadius:6, border:'1px solid #10b981', background:'rgba(16,185,129,.12)', color:'#10b981', cursor:'pointer' }}>✅ Approve</button>
+                    )}
+                    {r.status==='PENDING' && r.supplierStatus!=='ACCEPTED' && (
+                      <span style={{ fontSize:10, color:'var(--text-muted)', fontStyle:'italic' }}>Awaiting supplier</span>
                     )}
                   </td>
                 </tr>
@@ -114,7 +150,13 @@ export default function ProcurementPage() {
               💰 Est. Total: ETB {(Number(form.quantityKg)*Number(form.estimatedPricePerKg)).toLocaleString()}
             </div>
           )}
-          <div className="modal-field"><label className="modal-label">Notes</label><textarea className="modal-input" value={form.notes} onChange={e=>f('notes',e.target.value)} rows={2} style={{resize:'vertical'}} placeholder="Special quality requirements, delivery timing..."/></div>
+          <div className="modal-row">
+            <div className="modal-field"><label className="modal-label">Response Deadline</label><input className="modal-input" type="date" value={form.responseDeadline} onChange={e=>f('responseDeadline',e.target.value)}/></div>
+            <div className="modal-field"><label className="modal-label">Delivery Location</label><input className="modal-input" type="text" value={form.deliveryLocation} onChange={e=>f('deliveryLocation',e.target.value)} placeholder="e.g., Addis Ababa Warehouse"/></div>
+          </div>
+          <div className="modal-field"><label className="modal-label">Quality Requirements</label><textarea className="modal-input" value={form.qualityRequirements} onChange={e=>f('qualityRequirements',e.target.value)} rows={2} style={{resize:'vertical'}} placeholder="Grade, moisture content, defect limits, cupping score..."/></div>
+          <div className="modal-field"><label className="modal-label">Payment Terms</label><input className="modal-input" type="text" value={form.paymentTerms} onChange={e=>f('paymentTerms',e.target.value)} placeholder="e.g., Net 30, 50% upfront"/></div>
+          <div className="modal-field"><label className="modal-label">Additional Notes</label><textarea className="modal-input" value={form.notes} onChange={e=>f('notes',e.target.value)} rows={2} style={{resize:'vertical'}} placeholder="Special requirements, delivery timing..."/></div>
           <SubmitBtn loading={saving} label="Submit Request" onCancel={()=>{setOpen(false);resetForm();}}/>
         </form>
       </Modal>

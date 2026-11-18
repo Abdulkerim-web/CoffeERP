@@ -1,16 +1,20 @@
 import { Injectable, NotFoundException, BadRequestException, ForbiddenException } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
+import { NotificationsService } from '../notifications/notifications.service';
 
 @Injectable()
 export class PurchasingRequestsService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly notificationsService: NotificationsService,
+  ) {}
 
   // Manager: Create purchasing request
   async createRequest(managerId: string, data: any) {
     const count = await this.prisma.purchaseRequest.count();
     const requestNo = `PR-${new Date().getFullYear()}-${String(count + 1).padStart(4, '0')}`;
 
-    return this.prisma.purchaseRequest.create({
+    const request = await this.prisma.purchaseRequest.create({
       data: {
         requestNo,
         supplierId: data.supplierId,
@@ -30,6 +34,20 @@ export class PurchasingRequestsService {
         coffee_origins: true,
       },
     });
+
+    // Notify supplier about new purchase request
+    if (request.suppliers.userId) {
+      await this.notificationsService.create({
+        userId: request.suppliers.userId,
+        type: 'PURCHASE_REQUEST',
+        title: 'New Purchase Request',
+        message: `You have a new purchase request ${requestNo} for ${data.quantityKg} kg of ${request.coffee_origins?.name || 'coffee'}`,
+        entityType: 'PURCHASE_REQUEST',
+        entityId: request.id,
+      });
+    }
+
+    return request;
   }
 
   // Manager: Get all requests with filters
@@ -145,6 +163,7 @@ export class PurchasingRequestsService {
 
     const request = await this.prisma.purchaseRequest.findUnique({
       where: { id: requestId },
+      include: { suppliers: true, coffee_origins: true },
     });
 
     if (!request) {
@@ -159,7 +178,7 @@ export class PurchasingRequestsService {
       throw new BadRequestException('Request already responded to');
     }
 
-    return this.prisma.purchaseRequest.update({
+    const updatedRequest = await this.prisma.purchaseRequest.update({
       where: { id: requestId },
       data: {
         supplierStatus: 'ACCEPTED',
@@ -171,6 +190,18 @@ export class PurchasingRequestsService {
         coffee_origins: true,
       },
     });
+
+    // Notify manager about supplier acceptance
+    await this.notificationsService.create({
+      userId: request.requestedById,
+      type: 'SUPPLIER_RESPONSE',
+      title: 'Supplier Accepted Request',
+      message: `${request.suppliers.name} accepted purchase request ${request.requestNo}. You can now approve and create a PO.`,
+      entityType: 'PURCHASE_REQUEST',
+      entityId: request.id,
+    });
+
+    return updatedRequest;
   }
 
   // Supplier: Reject request
@@ -185,6 +216,7 @@ export class PurchasingRequestsService {
 
     const request = await this.prisma.purchaseRequest.findUnique({
       where: { id: requestId },
+      include: { suppliers: true },
     });
 
     if (!request) {
@@ -199,7 +231,7 @@ export class PurchasingRequestsService {
       throw new BadRequestException('Request already responded to');
     }
 
-    return this.prisma.purchaseRequest.update({
+    const updatedRequest = await this.prisma.purchaseRequest.update({
       where: { id: requestId },
       data: {
         supplierStatus: 'REJECTED',
@@ -211,6 +243,18 @@ export class PurchasingRequestsService {
         coffee_origins: true,
       },
     });
+
+    // Notify manager about supplier rejection
+    await this.notificationsService.create({
+      userId: request.requestedById,
+      type: 'SUPPLIER_RESPONSE',
+      title: 'Supplier Rejected Request',
+      message: `${request.suppliers.name} rejected purchase request ${request.requestNo}. Reason: ${reason}`,
+      entityType: 'PURCHASE_REQUEST',
+      entityId: request.id,
+    });
+
+    return updatedRequest;
   }
 
   // Supplier: Submit counterproposal
@@ -225,6 +269,7 @@ export class PurchasingRequestsService {
 
     const request = await this.prisma.purchaseRequest.findUnique({
       where: { id: requestId },
+      include: { suppliers: true },
     });
 
     if (!request) {
@@ -239,7 +284,7 @@ export class PurchasingRequestsService {
       throw new BadRequestException('Request already responded to');
     }
 
-    return this.prisma.purchaseRequest.update({
+    const updatedRequest = await this.prisma.purchaseRequest.update({
       where: { id: requestId },
       data: {
         supplierStatus: 'COUNTERPROPOSED',
@@ -254,6 +299,18 @@ export class PurchasingRequestsService {
         coffee_origins: true,
       },
     });
+
+    // Notify manager about counterproposal
+    await this.notificationsService.create({
+      userId: request.requestedById,
+      type: 'SUPPLIER_RESPONSE',
+      title: 'Supplier Counterproposal',
+      message: `${request.suppliers.name} submitted a counterproposal for ${request.requestNo}. Proposed: ${data.proposedQuantityKg} kg @ ETB ${data.proposedPricePerKg}/kg`,
+      entityType: 'PURCHASE_REQUEST',
+      entityId: request.id,
+    });
+
+    return updatedRequest;
   }
 
   // Manager: Accept counterproposal
@@ -336,5 +393,172 @@ export class PurchasingRequestsService {
       rejected,
       counterproposed,
     };
+  }
+
+  // Manager: Approve request (final approval after supplier acceptance)
+  async managerApproveRequest(requestId: string, managerId: string) {
+    const request = await this.prisma.purchaseRequest.findUnique({
+      where: { id: requestId },
+      include: { suppliers: true },
+    });
+
+    if (!request) {
+      throw new NotFoundException('Purchase request not found');
+    }
+
+    if (request.status !== 'PENDING') {
+      throw new BadRequestException('Only pending requests can be approved');
+    }
+
+    // CRITICAL: Validate supplier has accepted
+    if (!request.supplierStatus || request.supplierStatus === 'PENDING') {
+      throw new BadRequestException(
+        'Cannot approve: Supplier has not responded yet. Wait for supplier to accept the request.'
+      );
+    }
+
+    if (request.supplierStatus === 'REJECTED') {
+      throw new BadRequestException(
+        'Cannot approve: Supplier has rejected this request.'
+      );
+    }
+
+    if (request.supplierStatus === 'COUNTERPROPOSED') {
+      throw new BadRequestException(
+        'Cannot approve: Supplier has submitted a counterproposal. Please review and accept/reject the counterproposal first.'
+      );
+    }
+
+    if (request.supplierStatus === 'COUNTER_REJECTED') {
+      throw new BadRequestException(
+        'Cannot approve: The counterproposal was rejected. Request cannot proceed.'
+      );
+    }
+
+    if (request.supplierStatus !== 'ACCEPTED') {
+      throw new BadRequestException(
+        'Cannot approve: Supplier must explicitly accept the final terms before manager approval.'
+      );
+    }
+
+    const updatedRequest = await this.prisma.purchaseRequest.update({
+      where: { id: requestId },
+      data: {
+        status: 'APPROVED',
+        approvedById: managerId,
+        approvedAt: new Date(),
+      },
+      include: {
+        suppliers: true,
+        coffee_origins: true,
+      },
+    });
+
+    // Notify supplier about manager approval
+    if (request.suppliers.userId) {
+      await this.notificationsService.create({
+        userId: request.suppliers.userId,
+        type: 'REQUEST_APPROVED',
+        title: 'Purchase Request Approved',
+        message: `Purchase request ${request.requestNo} has been approved. Purchase Order will be created shortly.`,
+        entityType: 'PURCHASE_REQUEST',
+        entityId: request.id,
+      });
+    }
+
+    return updatedRequest;
+  }
+
+  // Manager: Reject request
+  async managerRejectRequest(requestId: string, managerId: string, reason: string) {
+    const request = await this.prisma.purchaseRequest.findUnique({
+      where: { id: requestId },
+    });
+
+    if (!request) {
+      throw new NotFoundException('Purchase request not found');
+    }
+
+    if (request.status !== 'PENDING') {
+      throw new BadRequestException('Only pending requests can be rejected');
+    }
+
+    return this.prisma.purchaseRequest.update({
+      where: { id: requestId },
+      data: {
+        status: 'REJECTED',
+        approvedById: managerId,
+        approvedAt: new Date(),
+        rejectionReason: reason,
+      },
+      include: {
+        suppliers: true,
+        coffee_origins: true,
+      },
+    });
+  }
+
+  // Manager: Create Purchase Order from approved request
+  async createPurchaseOrder(requestId: string) {
+    const request = await this.prisma.purchaseRequest.findUnique({
+      where: { id: requestId },
+      include: { purchase_orders: true, suppliers: true },
+    });
+
+    if (!request) {
+      throw new NotFoundException('Purchase request not found');
+    }
+
+    if (request.status !== 'APPROVED') {
+      throw new BadRequestException('Request must be approved first');
+    }
+
+    if (request.supplierStatus !== 'ACCEPTED') {
+      throw new BadRequestException(
+        'Cannot create Purchase Order: Supplier must accept the request before PO creation'
+      );
+    }
+
+    if (request.purchase_orders) {
+      throw new BadRequestException('Purchase order already exists for this request');
+    }
+
+    const count = await this.prisma.purchaseOrder.count();
+    const orderNo = `PO-${new Date().getFullYear()}-${String(count + 1).padStart(4, '0')}`;
+
+    // Use final agreed terms (already updated in main fields if counterproposal was accepted)
+    const finalQuantityKg = request.quantityKg;
+    const finalPricePerKg = request.estimatedPricePerKg;
+    const finalTotalAmount = finalQuantityKg * finalPricePerKg;
+
+    const purchaseOrder = await this.prisma.purchaseOrder.create({
+      data: {
+        orderNo,
+        supplierId: request.supplierId,
+        purchaseRequestId: request.id,
+        quantityKg: finalQuantityKg,
+        agreedPricePerKg: finalPricePerKg,
+        totalAmount: finalTotalAmount,
+        currency: request.currency,
+      },
+      include: {
+        suppliers: true,
+        purchase_requests: true,
+      },
+    });
+
+    // Notify supplier about PO creation
+    if (request.suppliers.userId) {
+      await this.notificationsService.create({
+        userId: request.suppliers.userId,
+        type: 'PURCHASE_ORDER',
+        title: 'Purchase Order Created',
+        message: `Purchase Order ${orderNo} has been created for ${finalQuantityKg} kg at ETB ${finalPricePerKg}/kg. Total: ETB ${finalTotalAmount.toLocaleString()}`,
+        entityType: 'PURCHASE_ORDER',
+        entityId: purchaseOrder.id,
+      });
+    }
+
+    return purchaseOrder;
   }
 }
