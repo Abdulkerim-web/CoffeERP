@@ -40,7 +40,7 @@ export class PurchasingRequestsService {
         requestedById: managerId,
         responseDeadline: data.responseDeadline,
         qualityRequirements: data.qualityRequirements,
-        expectedDeliveryDate: data.expectedDeliveryDate,
+        expectedDeliveryDate: data.expectedDeliveryDate ? new Date(data.expectedDeliveryDate) : null,
         deliveryLocation: data.deliveryLocation,
         paymentTerms: data.paymentTerms,
         supplierStatus: 'PENDING',
@@ -48,6 +48,9 @@ export class PurchasingRequestsService {
       include: {
         suppliers: true,
         coffee_origins: true,
+        users_purchase_requests_requestedByIdTousers: {
+          select: { id: true, name: true, email: true },
+        },
       },
     });
 

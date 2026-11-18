@@ -1,370 +1,350 @@
-import { useState, useEffect } from 'react';
-
-// Ethiopian Calendar Utilities
-// Based on the Ethiopic (Ge'ez) calendar system
-
-const ETHIOPIAN_MONTHS = [
-  'መስከረም', // Meskerem (Sept 11 - Oct 10)
-  'ጥቅምት',  // Tikimt (Oct 11 - Nov 9)
-  'ኅዳር',   // Hidar (Nov 10 - Dec 9)
-  'ታኅሣሥ',  // Tahsas (Dec 10 - Jan 8)
-  'ጥር',    // Tir (Jan 9 - Feb 7)
-  'የካቲት', // Yekatit (Feb 8 - Mar 9)
-  'መጋቢት',  // Megabit (Mar 10 - Apr 8)
-  'ሚያዝያ',  // Miazia (Apr 9 - May 8)
-  'ግንቦት',  // Ginbot (May 9 - June 7)
-  'ሰኔ',    // Sene (June 8 - July 7)
-  'ሐምሌ',   // Hamle (July 8 - Aug 6)
-  'ነሐሴ',   // Nehase (Aug 7 - Sept 5)
-  'ጳጉሜን',  // Pagumen (Sept 6 - Sept 10/11)
-];
+import React, { useState, useEffect } from 'react';
+import './EthiopianDatePicker.css';
 
 interface EthiopianDate {
   year: number;
-  month: number; // 1-13
+  month: number;
   day: number;
 }
 
-interface GregorianDate {
-  year: number;
-  month: number; // 0-11
-  day: number;
+interface EthiopianDatePickerProps {
+  value?: string; // ISO date string
+  onChange: (isoDate: string) => void;
+  minDate?: Date; // Minimum selectable date (in Gregorian)
+  maxDate?: Date; // Maximum selectable date (in Gregorian)
+  label?: string;
+  required?: boolean;
+  error?: string;
 }
 
-// Convert Gregorian to Ethiopian date
-function gregorianToEthiopian(gYear: number, gMonth: number, gDay: number): EthiopianDate {
-  // Ethiopian year starts on Sept 11 (or Sept 12 in Gregorian leap years)
-  const JDN = gregorianToJDN(gYear, gMonth + 1, gDay);
-  return jdnToEthiopian(JDN);
+// Ethiopian month names in Ge'ez
+const ETHIOPIAN_MONTHS = [
+  'መስከረም', // Meskerem (1)
+  'ጥቅምት',  // Tikimt (2)
+  'ሐዳር',   // Hidar (3)
+  'ታህሳስ',  // Tahsas (4)
+  'ጥር',    // Tir (5)
+  'የካቲት',  // Yekatit (6)
+  'መጋቢት',  // Megabit (7)
+  'ሚያዝያ',  // Miazia (8)
+  'ግንቦት',  // Ginbot (9)
+  'ሰኔ',    // Sene (10)
+  'ሐምሌ',   // Hamle (11)
+  'ነሐሴ',   // Nehase (12)
+  'ጳጉሜን',  // Pagumen (13)
+];
+
+/**
+ * Check if an Ethiopian year is a leap year
+ * Ethiopian leap year: year % 4 === 3
+ */
+function isEthiopianLeapYear(year: number): boolean {
+  return year % 4 === 3;
 }
 
-// Convert Ethiopian to Gregorian date
-function ethiopianToGregorian(eYear: number, eMonth: number, eDay: number): GregorianDate {
-  const JDN = ethiopianToJDN(eYear, eMonth, eDay);
-  return jdnToGregorian(JDN);
+/**
+ * Get the number of days in an Ethiopian month
+ */
+function getDaysInEthiopianMonth(month: number, year: number): number {
+  if (month <= 12) {
+    return 30; // First 12 months have 30 days each
+  }
+  // 13th month (Pagumen) has 5 or 6 days
+  return isEthiopianLeapYear(year) ? 6 : 5;
 }
 
-// Gregorian to Julian Day Number
-function gregorianToJDN(year: number, month: number, day: number): number {
+/**
+ * Convert Gregorian date to Julian Day Number
+ */
+function gregorianToJDN(date: Date): number {
+  const year = date.getFullYear();
+  const month = date.getMonth() + 1;
+  const day = date.getDate();
+
   const a = Math.floor((14 - month) / 12);
   const y = year + 4800 - a;
   const m = month + 12 * a - 3;
-  
-  return day + Math.floor((153 * m + 2) / 5) + 365 * y + Math.floor(y / 4) - Math.floor(y / 100) + Math.floor(y / 400) - 32045;
+
+  return (
+    day +
+    Math.floor((153 * m + 2) / 5) +
+    365 * y +
+    Math.floor(y / 4) -
+    Math.floor(y / 100) +
+    Math.floor(y / 400) -
+    32045
+  );
 }
 
-// Julian Day Number to Gregorian
-function jdnToGregorian(jdn: number): GregorianDate {
+/**
+ * Convert Julian Day Number to Gregorian date
+ */
+function jdnToGregorian(jdn: number): Date {
   const a = jdn + 32044;
   const b = Math.floor((4 * a + 3) / 146097);
   const c = a - Math.floor((146097 * b) / 4);
   const d = Math.floor((4 * c + 3) / 1461);
   const e = c - Math.floor((1461 * d) / 4);
   const m = Math.floor((5 * e + 2) / 153);
-  
+
   const day = e - Math.floor((153 * m + 2) / 5) + 1;
   const month = m + 3 - 12 * Math.floor(m / 10);
   const year = 100 * b + d - 4800 + Math.floor(m / 10);
-  
-  return { year, month: month - 1, day }; // month is 0-based for JS Date
+
+  return new Date(year, month - 1, day);
 }
 
-// Ethiopian to Julian Day Number
-function ethiopianToJDN(year: number, month: number, day: number): number {
-  const era = Math.floor((year - 1) / 4);
-  return (
-    era * 1461 +
-    (year - 1) % 4 * 365 +
-    (month - 1) * 30 +
+/**
+ * Convert Ethiopian date to Julian Day Number
+ */
+function ethiopianToJDN(eth: EthiopianDate): number {
+  const { year, month, day } = eth;
+  const jdn =
+    Math.floor(365.25 * (year + 8)) +
+    30 * (month - 1) +
     day +
-    1723856 +
-    (month < 13 ? 0 : month - 13) * 5
-  );
+    1723856;
+  return jdn;
 }
 
-// Julian Day Number to Ethiopian
+/**
+ * Convert Julian Day Number to Ethiopian date
+ */
 function jdnToEthiopian(jdn: number): EthiopianDate {
   const r = (jdn - 1723856) % 1461;
   const n = (r % 365) + 365 * Math.floor(r / 1460);
-  const year = 4 * Math.floor((jdn - 1723856) / 1461) + Math.floor(r / 365) - Math.floor(r / 1460);
+
+  const year = Math.floor((jdn - 1723856) / 1461) + Math.floor(r / 365) - Math.floor(r / 1460) - 1;
   const month = Math.floor(n / 30) + 1;
   const day = (n % 30) + 1;
-  
+
   return { year, month, day };
 }
 
-// Is Ethiopian leap year
-function isEthiopianLeapYear(year: number): boolean {
-  return year % 4 === 3;
+/**
+ * Convert Gregorian Date to Ethiopian Date
+ */
+function gregorianToEthiopian(date: Date): EthiopianDate {
+  const jdn = gregorianToJDN(date);
+  return jdnToEthiopian(jdn);
 }
 
-// Days in Ethiopian month
-function daysInEthiopianMonth(year: number, month: number): number {
-  if (month === 13) {
-    return isEthiopianLeapYear(year) ? 6 : 5;
-  }
-  return 30;
+/**
+ * Convert Ethiopian Date to Gregorian Date
+ */
+function ethiopianToGregorian(eth: EthiopianDate): Date {
+  const jdn = ethiopianToJDN(eth);
+  return jdnToGregorian(jdn);
 }
 
-interface EthiopianDatePickerProps {
-  value: string; // ISO date string or empty
-  onChange: (isoDate: string) => void;
-  label?: string;
-  required?: boolean;
-  error?: string;
-  minDate?: Date; // Minimum allowed date (Gregorian)
+/**
+ * Get current date in Ethiopian calendar
+ */
+function getCurrentEthiopianDate(): EthiopianDate {
+  return gregorianToEthiopian(new Date());
 }
 
-export default function EthiopianDatePicker({
+const EthiopianDatePicker: React.FC<EthiopianDatePickerProps> = ({
   value,
   onChange,
-  label,
-  required,
-  error,
   minDate,
-}: EthiopianDatePickerProps) {
-  const [ethiopianDate, setEthiopianDate] = useState<EthiopianDate>({ year: 2017, month: 1, day: 1 });
+  maxDate,
+  label = 'Expected Delivery Date',
+  required = false,
+  error,
+}) => {
   const [isOpen, setIsOpen] = useState(false);
+  const [selectedEthiopianDate, setSelectedEthiopianDate] = useState<EthiopianDate | null>(null);
+  const [displayMonth, setDisplayMonth] = useState<number>(1);
+  const [displayYear, setDisplayYear] = useState<number>(2019);
 
-  // Initialize from value or today
+  // Initialize with current Ethiopian date or provided value
   useEffect(() => {
     if (value) {
-      const date = new Date(value);
-      const eth = gregorianToEthiopian(date.getFullYear(), date.getMonth(), date.getDate());
-      setEthiopianDate(eth);
+      const gregorianDate = new Date(value);
+      const ethDate = gregorianToEthiopian(gregorianDate);
+      setSelectedEthiopianDate(ethDate);
+      setDisplayMonth(ethDate.month);
+      setDisplayYear(ethDate.year);
     } else {
-      const today = new Date();
-      const eth = gregorianToEthiopian(today.getFullYear(), today.getMonth(), today.getDate());
-      setEthiopianDate(eth);
+      const currentEth = getCurrentEthiopianDate();
+      setDisplayMonth(currentEth.month);
+      setDisplayYear(currentEth.year);
     }
   }, [value]);
 
-  function handleDateChange(newEthDate: EthiopianDate) {
-    setEthiopianDate(newEthDate);
-    const greg = ethiopianToGregorian(newEthDate.year, newEthDate.month, newEthDate.day);
-    const gregorianDate = new Date(greg.year, greg.month, greg.day);
-    
-    // Validate against minDate if provided
+  // Get min and max dates in Ethiopian calendar
+  const minEthiopianDate = minDate ? gregorianToEthiopian(minDate) : null;
+  const maxEthiopianDate = maxDate ? gregorianToEthiopian(maxDate) : null;
+
+  const handleDateClick = (day: number) => {
+    const ethDate: EthiopianDate = {
+      year: displayYear,
+      month: displayMonth,
+      day,
+    };
+
+    // Convert to Gregorian to check if within bounds
+    const gregorianDate = ethiopianToGregorian(ethDate);
+
+    // Check if date is within allowed range
     if (minDate && gregorianDate < minDate) {
-      return; // Don't update if invalid
+      return; // Don't select dates before minDate
     }
-    
-    onChange(gregorianDate.toISOString());
-  }
-
-  function handleYearChange(delta: number) {
-    handleDateChange({ ...ethiopianDate, year: ethiopianDate.year + delta });
-  }
-
-  function handleMonthChange(delta: number) {
-    let newMonth = ethiopianDate.month + delta;
-    let newYear = ethiopianDate.year;
-    
-    if (newMonth > 13) {
-      newMonth = 1;
-      newYear++;
-    } else if (newMonth < 1) {
-      newMonth = 13;
-      newYear--;
+    if (maxDate && gregorianDate > maxDate) {
+      return; // Don't select dates after maxDate
     }
-    
-    // Adjust day if it exceeds the new month's days
-    const maxDay = daysInEthiopianMonth(newYear, newMonth);
-    const newDay = Math.min(ethiopianDate.day, maxDay);
-    
-    handleDateChange({ year: newYear, month: newMonth, day: newDay });
-  }
 
-  function handleDaySelect(day: number) {
-    handleDateChange({ ...ethiopianDate, day });
+    setSelectedEthiopianDate(ethDate);
+    
+    // Convert to ISO string and call onChange
+    const isoString = gregorianDate.toISOString();
+    onChange(isoString);
     setIsOpen(false);
-  }
+  };
 
-  // Get Gregorian date for display
-  const gregorianDate = ethiopianToGregorian(ethiopianDate.year, ethiopianDate.month, ethiopianDate.day);
-  const gregorianDateObj = new Date(gregorianDate.year, gregorianDate.month, gregorianDate.day);
-  const displayGregorian = gregorianDateObj.toLocaleDateString('en-US', { 
-    year: 'numeric', 
-    month: 'long', 
-    day: 'numeric' 
-  });
+  const handlePrevMonth = () => {
+    if (displayMonth === 1) {
+      setDisplayMonth(13);
+      setDisplayYear(displayYear - 1);
+    } else {
+      setDisplayMonth(displayMonth - 1);
+    }
+  };
 
-  // Generate days for current month
-  const daysInMonth = daysInEthiopianMonth(ethiopianDate.year, ethiopianDate.month);
-  const days = Array.from({ length: daysInMonth }, (_, i) => i + 1);
+  const handleNextMonth = () => {
+    if (displayMonth === 13) {
+      setDisplayMonth(1);
+      setDisplayYear(displayYear + 1);
+    } else {
+      setDisplayMonth(displayMonth + 1);
+    }
+  };
 
-  // Check if a day is disabled (before minDate)
-  function isDayDisabled(day: number): boolean {
-    if (!minDate) return false;
-    const testDate = ethiopianToGregorian(ethiopianDate.year, ethiopianDate.month, day);
-    const testDateObj = new Date(testDate.year, testDate.month, testDate.day);
-    return testDateObj < minDate;
-  }
+  const isDateDisabled = (day: number): boolean => {
+    const ethDate: EthiopianDate = {
+      year: displayYear,
+      month: displayMonth,
+      day,
+    };
+
+    const gregorianDate = ethiopianToGregorian(ethDate);
+
+    // Disable if before minDate
+    if (minDate && gregorianDate < minDate) {
+      return true;
+    }
+
+    // Disable if after maxDate
+    if (maxDate && gregorianDate > maxDate) {
+      return true;
+    }
+
+    return false;
+  };
+
+  const isToday = (day: number): boolean => {
+    const currentEth = getCurrentEthiopianDate();
+    return (
+      displayYear === currentEth.year &&
+      displayMonth === currentEth.month &&
+      day === currentEth.day
+    );
+  };
+
+  const isSelected = (day: number): boolean => {
+    if (!selectedEthiopianDate) return false;
+    return (
+      selectedEthiopianDate.year === displayYear &&
+      selectedEthiopianDate.month === displayMonth &&
+      selectedEthiopianDate.day === day
+    );
+  };
+
+  const daysInMonth = getDaysInEthiopianMonth(displayMonth, displayYear);
+
+  const formatDisplayValue = (): string => {
+    if (!selectedEthiopianDate) return '';
+    
+    const { year, month, day } = selectedEthiopianDate;
+    const monthName = ETHIOPIAN_MONTHS[month - 1];
+    
+    // Also show Gregorian date for clarity
+    const gregorianDate = ethiopianToGregorian(selectedEthiopianDate);
+    const gregorianFormatted = gregorianDate.toLocaleDateString('en-US', {
+      year: 'numeric',
+      month: 'short',
+      day: 'numeric',
+    });
+    
+    return `${monthName} ${day}, ${year} (${gregorianFormatted})`;
+  };
 
   return (
-    <div style={{ position: 'relative' }}>
-      {label && (
-        <label style={{ 
-          display: 'block', 
-          fontSize: '0.85rem', 
-          fontWeight: 600, 
-          color: 'rgba(255, 255, 255, 0.7)', 
-          marginBottom: '0.5rem', 
-          textTransform: 'uppercase', 
-          letterSpacing: '0.05em' 
-        }}>
-          {label} {required && '*'}
-        </label>
-      )}
-
-      {/* Display Box */}
-      <div
-        onClick={() => setIsOpen(!isOpen)}
-        style={{
-          padding: '0.875rem 1rem',
-          background: 'rgba(255, 255, 255, 0.05)',
-          border: error ? '1px solid rgba(239, 68, 68, 0.5)' : '1px solid rgba(255, 255, 255, 0.1)',
-          borderRadius: 10,
-          color: '#fff',
-          fontSize: '0.95rem',
-          cursor: 'pointer',
-          display: 'flex',
-          justifyContent: 'space-between',
-          alignItems: 'center',
-        }}
-      >
-        <div>
-          <div style={{ fontWeight: 600 }}>
-            {ETHIOPIAN_MONTHS[ethiopianDate.month - 1]} {ethiopianDate.day}, {ethiopianDate.year}
-          </div>
-          <div style={{ fontSize: '0.8rem', color: 'rgba(255, 255, 255, 0.5)', marginTop: 2 }}>
-            {displayGregorian}
-          </div>
-        </div>
-        <div style={{ fontSize: '1.2rem' }}>📅</div>
+    <div className="ethiopian-date-picker">
+      <label className="date-picker-label">
+        {label} {required && <span className="required-asterisk">*</span>}
+      </label>
+      
+      <div className="date-input-wrapper">
+        <input
+          type="text"
+          value={formatDisplayValue()}
+          onClick={() => setIsOpen(!isOpen)}
+          readOnly
+          placeholder="Select delivery date (Ethiopian Calendar)"
+          className={`date-input ${error ? 'error' : ''}`}
+          required={required}
+        />
+        <button
+          type="button"
+          className="calendar-icon-button"
+          onClick={() => setIsOpen(!isOpen)}
+        >
+          📅
+        </button>
       </div>
 
-      {error && (
-        <div style={{ marginTop: '0.5rem', color: '#f87171', fontSize: '0.85rem' }}>
-          ⚠️ {error}
-        </div>
-      )}
+      {error && <div className="date-picker-error">{error}</div>}
 
-      {/* Calendar Popup */}
       {isOpen && (
-        <div
-          style={{
-            position: 'absolute',
-            top: '100%',
-            left: 0,
-            right: 0,
-            marginTop: 8,
-            background: 'linear-gradient(135deg, rgba(30, 30, 40, 0.98), rgba(20, 20, 30, 0.98))',
-            border: '1px solid rgba(255, 255, 255, 0.15)',
-            borderRadius: 12,
-            padding: '1rem',
-            zIndex: 1000,
-            boxShadow: '0 10px 25px rgba(0, 0, 0, 0.5)',
-          }}
-        >
-          {/* Month/Year Navigation */}
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '1rem' }}>
+        <div className="calendar-dropdown">
+          <div className="calendar-header">
             <button
-              onClick={() => handleMonthChange(-1)}
-              style={{
-                background: 'rgba(255, 255, 255, 0.1)',
-                border: 'none',
-                borderRadius: 6,
-                padding: '0.5rem',
-                color: '#fff',
-                cursor: 'pointer',
-                fontSize: '1.2rem',
-              }}
+              type="button"
+              className="nav-button"
+              onClick={handlePrevMonth}
             >
-              ←
+              ◀
             </button>
-            
-            <div style={{ textAlign: 'center', flex: 1 }}>
-              <div style={{ fontSize: '1.1rem', fontWeight: 700, color: '#fff' }}>
-                {ETHIOPIAN_MONTHS[ethiopianDate.month - 1]}
-              </div>
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8, marginTop: 4 }}>
-                <button
-                  onClick={() => handleYearChange(-1)}
-                  style={{
-                    background: 'none',
-                    border: 'none',
-                    color: 'rgba(255, 255, 255, 0.6)',
-                    cursor: 'pointer',
-                    fontSize: '0.9rem',
-                  }}
-                >
-                  ◄
-                </button>
-                <span style={{ fontSize: '1rem', color: 'rgba(255, 255, 255, 0.8)' }}>
-                  {ethiopianDate.year}
-                </span>
-                <button
-                  onClick={() => handleYearChange(1)}
-                  style={{
-                    background: 'none',
-                    border: 'none',
-                    color: 'rgba(255, 255, 255, 0.6)',
-                    cursor: 'pointer',
-                    fontSize: '0.9rem',
-                  }}
-                >
-                  ►
-                </button>
-              </div>
+            <div className="month-year-display">
+              <span className="month-name">{ETHIOPIAN_MONTHS[displayMonth - 1]}</span>
+              <span className="year-number">{displayYear}</span>
             </div>
-            
             <button
-              onClick={() => handleMonthChange(1)}
-              style={{
-                background: 'rgba(255, 255, 255, 0.1)',
-                border: 'none',
-                borderRadius: 6,
-                padding: '0.5rem',
-                color: '#fff',
-                cursor: 'pointer',
-                fontSize: '1.2rem',
-              }}
+              type="button"
+              className="nav-button"
+              onClick={handleNextMonth}
             >
-              →
+              ▶
             </button>
           </div>
 
-          {/* Days Grid */}
-          <div style={{ 
-            display: 'grid', 
-            gridTemplateColumns: 'repeat(7, 1fr)', 
-            gap: 4 
-          }}>
-            {days.map((day) => {
-              const isSelected = day === ethiopianDate.day;
-              const isDisabled = isDayDisabled(day);
-              
+          <div className="calendar-grid">
+            {Array.from({ length: daysInMonth }, (_, i) => i + 1).map((day) => {
+              const disabled = isDateDisabled(day);
+              const today = isToday(day);
+              const selected = isSelected(day);
+
               return (
                 <button
                   key={day}
-                  onClick={() => !isDisabled && handleDaySelect(day)}
-                  disabled={isDisabled}
-                  style={{
-                    padding: '0.5rem',
-                    background: isSelected
-                      ? 'linear-gradient(135deg, #6366f1, #8b5cf6)'
-                      : isDisabled
-                      ? 'rgba(255, 255, 255, 0.02)'
-                      : 'rgba(255, 255, 255, 0.05)',
-                    border: 'none',
-                    borderRadius: 6,
-                    color: isDisabled ? 'rgba(255, 255, 255, 0.3)' : '#fff',
-                    fontSize: '0.9rem',
-                    cursor: isDisabled ? 'not-allowed' : 'pointer',
-                    fontWeight: isSelected ? 700 : 400,
-                    opacity: isDisabled ? 0.5 : 1,
-                  }}
+                  type="button"
+                  className={`day-button ${disabled ? 'disabled' : ''} ${
+                    today ? 'today' : ''
+                  } ${selected ? 'selected' : ''}`}
+                  onClick={() => handleDateClick(day)}
+                  disabled={disabled}
                 >
                   {day}
                 </button>
@@ -372,26 +352,19 @@ export default function EthiopianDatePicker({
             })}
           </div>
 
-          {/* Close button */}
-          <button
-            onClick={() => setIsOpen(false)}
-            style={{
-              width: '100%',
-              marginTop: '1rem',
-              padding: '0.625rem',
-              background: 'rgba(255, 255, 255, 0.1)',
-              border: 'none',
-              borderRadius: 8,
-              color: 'rgba(255, 255, 255, 0.8)',
-              fontSize: '0.85rem',
-              cursor: 'pointer',
-              fontWeight: 600,
-            }}
-          >
-            Close
-          </button>
+          <div className="calendar-footer">
+            <button
+              type="button"
+              className="close-button"
+              onClick={() => setIsOpen(false)}
+            >
+              Close
+            </button>
+          </div>
         </div>
       )}
     </div>
   );
-}
+};
+
+export default EthiopianDatePicker;
