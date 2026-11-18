@@ -8,7 +8,7 @@ import { UserRole } from '@prisma/client';
 
 @ApiTags('Purchasing Requests')
 @ApiBearerAuth()
-@Controller('api/v1/purchasing-requests')
+@Controller('purchasing-requests')
 @UseGuards(JwtAuthGuard, RolesGuard)
 export class PurchasingRequestsController {
   constructor(private readonly service: PurchasingRequestsService) {}

@@ -11,6 +11,19 @@ export class PurchasingRequestsService {
 
   // Manager: Create purchasing request
   async createRequest(managerId: string, data: any) {
+    // Validate delivery date is not in the past
+    if (data.expectedDeliveryDate) {
+      const deliveryDate = new Date(data.expectedDeliveryDate);
+      const today = new Date();
+      today.setHours(0, 0, 0, 0); // Reset time to compare dates only
+      
+      if (deliveryDate < today) {
+        throw new BadRequestException(
+          'Invalid delivery date. The delivery date cannot be earlier than today. Please select today or a future date.'
+        );
+      }
+    }
+
     const count = await this.prisma.purchaseRequest.count();
     const requestNo = `PR-${new Date().getFullYear()}-${String(count + 1).padStart(4, '0')}`;
 
@@ -27,6 +40,9 @@ export class PurchasingRequestsService {
         requestedById: managerId,
         responseDeadline: data.responseDeadline,
         qualityRequirements: data.qualityRequirements,
+        expectedDeliveryDate: data.expectedDeliveryDate,
+        deliveryLocation: data.deliveryLocation,
+        paymentTerms: data.paymentTerms,
         supplierStatus: 'PENDING',
       },
       include: {

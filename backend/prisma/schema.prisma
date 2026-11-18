@@ -831,6 +831,9 @@ model PurchaseRequest {
   managerResponseNotes                         String?
   responseDeadline                             DateTime?
   qualityRequirements                          String?
+  deliveryLocation                             String?
+  paymentTerms                                 String?
+  expectedDeliveryDate                         DateTime?
   
   purchase_orders                              PurchaseOrder?
   users_purchase_requests_approvedByIdTousers  User?          @relation("purchase_requests_approvedByIdTousers", fields: [approvedById], references: [id])

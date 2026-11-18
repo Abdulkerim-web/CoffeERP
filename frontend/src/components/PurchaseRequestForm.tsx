@@ -1,5 +1,6 @@
 import { useState, useEffect, useMemo } from 'react';
 import api from '../lib/api';
+import EthiopianDatePicker from './EthiopianDatePicker';
 
 interface PurchaseRequestFormProps {
   open: boolean;
@@ -36,6 +37,7 @@ interface FormData {
   deliveryLocation: string;
   paymentTerms: string;
   notes: string;
+  expectedDeliveryDate: string; // ISO date string
 }
 
 export default function PurchaseRequestForm({ open, onClose, onSuccess }: PurchaseRequestFormProps) {
@@ -60,6 +62,7 @@ export default function PurchaseRequestForm({ open, onClose, onSuccess }: Purcha
     deliveryLocation: '',
     paymentTerms: 'Net 30',
     notes: '',
+    expectedDeliveryDate: '',
   });
 
   // Load suppliers and origins on mount
@@ -188,6 +191,7 @@ export default function PurchaseRequestForm({ open, onClose, onSuccess }: Purcha
         deliveryLocation: formData.deliveryLocation || undefined,
         paymentTerms: formData.paymentTerms || undefined,
         notes: formData.notes || undefined,
+        expectedDeliveryDate: formData.expectedDeliveryDate || undefined,
       };
 
       await api.post('/purchasing-requests', payload);
@@ -204,6 +208,7 @@ export default function PurchaseRequestForm({ open, onClose, onSuccess }: Purcha
         deliveryLocation: '',
         paymentTerms: 'Net 30',
         notes: '',
+        expectedDeliveryDate: '',
       });
       setStep(1);
       setErrors({});
@@ -693,9 +698,9 @@ export default function PurchaseRequestForm({ open, onClose, onSuccess }: Purcha
                         cursor: 'pointer',
                       }}
                     >
-                      <option value="ETB">ETB</option>
-                      <option value="USD">USD</option>
-                      <option value="EUR">EUR</option>
+                      <option value="ETB" style={{ background: '#1a1a2e', color: '#fff' }}>Ethiopian Birr (ETB)</option>
+                      <option value="USD" style={{ background: '#1a1a2e', color: '#fff' }}>US Dollar (USD)</option>
+                      <option value="EUR" style={{ background: '#1a1a2e', color: '#fff' }}>Euro (EUR)</option>
                     </select>
                   </div>
                 </div>
@@ -764,6 +769,30 @@ export default function PurchaseRequestForm({ open, onClose, onSuccess }: Purcha
                       outline: 'none',
                     }}
                     placeholder="e.g., Addis Ababa Warehouse, Bole Road"
+                  />
+                </div>
+
+                {/* Expected Delivery Date - Ethiopian Calendar */}
+                <div style={{ marginBottom: '1.5rem' }}>
+                  <EthiopianDatePicker
+                    label="Expected Delivery Date"
+                    value={formData.expectedDeliveryDate}
+                    onChange={(isoDate) => {
+                      const deliveryDate = new Date(isoDate);
+                      const today = new Date();
+                      today.setHours(0, 0, 0, 0);
+                      
+                      if (deliveryDate < today) {
+                        setErrors(prev => ({
+                          ...prev,
+                          expectedDeliveryDate: 'Invalid delivery date. The delivery date cannot be earlier than today. Please select today or a future date.'
+                        }));
+                      } else {
+                        updateField('expectedDeliveryDate', isoDate);
+                      }
+                    }}
+                    minDate={new Date()}
+                    error={errors.expectedDeliveryDate}
                   />
                 </div>
 
