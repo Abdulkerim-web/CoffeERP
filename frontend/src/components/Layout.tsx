@@ -3,6 +3,15 @@ import { useAuthStore } from '../store/authStore'
 import { useState, useEffect } from 'react'
 import api from '../lib/api'
 
+const NAV_SUPPLIER = [
+  {
+    section: 'SUPPLIER PORTAL',
+    links: [
+      { to: '/supplier-portal',  icon: '🏠', label: 'My Portal' },
+    ],
+  },
+];
+
 const NAV = [
   {
     section: 'OVERVIEW',
@@ -139,6 +148,9 @@ export default function Layout() {
   const navigate = useNavigate()
   const [notifCount, setNotifCount] = useState(0)
 
+  // Determine which navigation to use based on user role
+  const navigation = user?.role === 'SUPPLIER' ? NAV_SUPPLIER : NAV;
+
   useEffect(() => {
     const fetchCount = async () => {
       try {
@@ -175,7 +187,7 @@ export default function Layout() {
 
         {/* Nav */}
         <nav className="sidebar-nav">
-          {NAV.map(group => (
+          {navigation.map(group => (
             <div key={group.section}>
               <span className="sidebar-section-label">{group.section}</span>
               {group.links.map(link => (

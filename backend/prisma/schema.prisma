@@ -1014,10 +1014,26 @@ model Supplier {
   notes             String?
   createdAt         DateTime          @default(now())
   updatedAt         DateTime          @updatedAt
+  
+  // New fields for enhanced supplier management
+  userId            String?           @unique
+  businessType      String?
+  registrationNo    String?
+  tinNumber         String?
+  origins           String[]          @default([])
+  performanceScore  Float             @default(0)
+  onTimeDeliveryPct Float             @default(0)
+  qualityPassPct    Float             @default(0)
+  lastDeliveryDate  DateTime?
+  totalDeliveries   Int               @default(0)
+  verificationStatus String           @default("PENDING")
+  verifiedAt        DateTime?
+  
   purchase_orders   PurchaseOrder[]
   purchase_requests PurchaseRequest[]
   receiving_records ReceivingRecord[]
   supplier_returns  SupplierReturn[]
+  user              User?             @relation("SupplierUser", fields: [userId], references: [id])
 
   @@map("suppliers")
 }
@@ -1089,6 +1105,7 @@ model User {
   quality_inspections                                      QualityInspection[]
   roasting_jobs                                            RoastingJob[]
   sessions                                                 Session[]
+  supplier                                                 Supplier?            @relation("SupplierUser")
 
   @@map("users")
 }
@@ -1260,6 +1277,7 @@ enum UserRole {
   HR_MANAGER
   QUALITY_INSPECTOR
   DELIVERY_DRIVER
+  SUPPLIER
 }
 
 enum UserStatus {

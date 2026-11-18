@@ -39,6 +39,7 @@ import { MfaModule } from './modules/mfa/mfa.module';
 import { EncryptionModule } from './modules/encryption/encryption.module';
 import { ReportingModule } from './modules/reporting/reporting.module';
 import { WorkflowModule } from './modules/workflow/workflow.module';
+import { SupplierPortalModule } from './modules/supplier-portal/supplier-portal.module';
 
 @Module({
   imports: [
@@ -97,6 +98,7 @@ import { WorkflowModule } from './modules/workflow/workflow.module';
     EncryptionModule,
     ReportingModule,
     WorkflowModule,
+    SupplierPortalModule,
   ],
 })
 export class AppModule {}

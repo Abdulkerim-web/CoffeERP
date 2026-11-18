@@ -41,6 +41,7 @@ import { MfaSetupPage } from './pages/MfaSetupPage'
 import { EncryptionPage } from './pages/EncryptionPage'
 import { AdvancedReportingPage } from './pages/AdvancedReportingPage'
 import { WorkflowAutomationPage } from './pages/WorkflowAutomationPage'
+import SupplierPortalPage from './pages/SupplierPortalPage'
 
 function RequireAuth({ children }: { children: React.ReactNode }) {
   const token = useAuthStore(s => s.token)
@@ -95,6 +96,7 @@ export default function App() {
         <Route path="encryption" element={<EncryptionPage />} />
         <Route path="advanced-reporting" element={<AdvancedReportingPage />} />
         <Route path="workflow-automation" element={<WorkflowAutomationPage />} />
+        <Route path="supplier-portal" element={<SupplierPortalPage />} />
       </Route>
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>

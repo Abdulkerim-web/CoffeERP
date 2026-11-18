@@ -59,4 +59,20 @@ export class SuppliersController {
     const data = await this.suppliersService.getPerformance(id);
     return { success: true, data, message: 'Performance data retrieved' };
   }
+
+  @Get(':id/performance/detailed')
+  @Roles(UserRole.GENERAL_MANAGER, UserRole.OPERATIONS_MANAGER)
+  @ApiOperation({ summary: 'Get detailed supplier performance analysis' })
+  async getDetailedPerformance(@Param('id') id: string) {
+    const data = await this.suppliersService.getDetailedPerformance(id);
+    return { success: true, data, message: 'Detailed performance retrieved' };
+  }
+
+  @Post('compare')
+  @Roles(UserRole.GENERAL_MANAGER, UserRole.OPERATIONS_MANAGER)
+  @ApiOperation({ summary: 'Compare multiple suppliers' })
+  async compareSuppliers(@Body() body: { supplierIds: string[] }) {
+    const data = await this.suppliersService.compareSuppliers(body.supplierIds);
+    return { success: true, data, message: 'Supplier comparison completed' };
+  }
 }
