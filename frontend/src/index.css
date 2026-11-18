@@ -1038,3 +1038,33 @@ button:active:not(:disabled) { transform: scale(0.97); }
   .page-container { padding: 0 !important; }
   .card { border: 1px solid #e5e7eb !important; background: #fff !important; color: #000 !important; }
 }
+
+
+/* ═══════════════════════════════════════════════════════
+   SUPPLIER PORTAL & DEMO ENHANCEMENTS
+   ═══════════════════════════════════════════════════════ */
+
+.demo-highlight {
+  background: linear-gradient(135deg, rgba(139,92,246,0.15), rgba(99,102,241,0.1)) !important;
+  border: 2px solid rgba(139,92,246,0.3) !important;
+}
+
+.demo-highlight .demo-role {
+  color: #a78bfa !important;
+  font-weight: 700 !important;
+}
+
+.modal-overlay {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  background: rgba(0,0,0,0.7);
+  backdrop-filter: blur(4px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 1000;
+  padding: 1rem;
+}

@@ -40,6 +40,7 @@ import { EncryptionModule } from './modules/encryption/encryption.module';
 import { ReportingModule } from './modules/reporting/reporting.module';
 import { WorkflowModule } from './modules/workflow/workflow.module';
 import { SupplierPortalModule } from './modules/supplier-portal/supplier-portal.module';
+import { PurchasingRequestsModule } from './modules/purchasing-requests/purchasing-requests.module';
 
 @Module({
   imports: [
@@ -99,6 +100,7 @@ import { SupplierPortalModule } from './modules/supplier-portal/supplier-portal.
     ReportingModule,
     WorkflowModule,
     SupplierPortalModule,
+    PurchasingRequestsModule,
   ],
 })
 export class AppModule {}

@@ -797,6 +797,7 @@ model PurchaseOrder {
   purchase_requests PurchaseRequest?  @relation(fields: [purchaseRequestId], references: [id])
   suppliers         Supplier          @relation(fields: [supplierId], references: [id])
   receiving_records ReceivingRecord[]
+  evaluations       SupplierEvaluation[]
 
   @@map("purchase_orders")
 }
@@ -818,6 +819,19 @@ model PurchaseRequest {
   rejectionReason                              String?
   createdAt                                    DateTime       @default(now())
   updatedAt                                    DateTime       @updatedAt
+  
+  // Supplier response fields
+  supplierStatus                               String?        @default("PENDING")
+  supplierResponseAt                           DateTime?
+  supplierResponseNotes                        String?
+  supplierProposedQuantityKg                   Float?
+  supplierProposedPricePerKg                   Float?
+  supplierProposedDeliveryDate                 DateTime?
+  managerResponseAt                            DateTime?
+  managerResponseNotes                         String?
+  responseDeadline                             DateTime?
+  qualityRequirements                          String?
+  
   purchase_orders                              PurchaseOrder?
   users_purchase_requests_approvedByIdTousers  User?          @relation("purchase_requests_approvedByIdTousers", fields: [approvedById], references: [id])
   coffee_origins                               CoffeeOrigin   @relation(fields: [originId], references: [id])
@@ -879,6 +893,7 @@ model ReceivingRecord {
   quality_inspections QualityInspection?
   purchase_orders     PurchaseOrder?     @relation(fields: [purchaseOrderId], references: [id])
   suppliers           Supplier           @relation(fields: [supplierId], references: [id])
+  evaluations         SupplierEvaluation[]
 
   @@map("receiving_records")
 }
@@ -1029,13 +1044,50 @@ model Supplier {
   verificationStatus String           @default("PENDING")
   verifiedAt        DateTime?
   
+  // Transaction-based rating averages (calculated from evaluations)
+  avgBeanQuality         Float        @default(0)
+  avgService             Float        @default(0)
+  avgTimeliness          Float        @default(0)
+  totalEvaluations       Int          @default(0)
+  
   purchase_orders   PurchaseOrder[]
   purchase_requests PurchaseRequest[]
   receiving_records ReceivingRecord[]
   supplier_returns  SupplierReturn[]
+  evaluations       SupplierEvaluation[]
   user              User?             @relation("SupplierUser", fields: [userId], references: [id])
 
   @@map("suppliers")
+}
+
+model SupplierEvaluation {
+  id                    String          @id @default(uuid())
+  supplierId            String
+  evaluatedById         String
+  purchaseOrderId       String?
+  receivingRecordId     String?
+  
+  // Three independent evaluation categories (1-5 stars)
+  beanQualityRating     Int             // 1-5: Coffee bean quality
+  serviceRating         Int             // 1-5: Overall service quality
+  timelinessRating      Int             // 1-5: Communication & delivery timeliness
+  
+  // Calculated overall rating (average of three categories)
+  overallRating         Float           // Calculated: (beanQuality + service + timeliness) / 3
+  
+  comments              String?
+  evaluatedAt           DateTime        @default(now())
+  createdAt             DateTime        @default(now())
+  updatedAt             DateTime        @updatedAt
+  
+  supplier              Supplier        @relation(fields: [supplierId], references: [id], onDelete: Cascade)
+  evaluator             User            @relation(fields: [evaluatedById], references: [id])
+  purchase_order        PurchaseOrder?  @relation(fields: [purchaseOrderId], references: [id])
+  receiving_record      ReceivingRecord? @relation(fields: [receivingRecordId], references: [id])
+  
+  // Prevent duplicate evaluations for same transaction
+  @@unique([purchaseOrderId, receivingRecordId])
+  @@map("supplier_evaluations")
 }
 
 model SystemSetting {
@@ -1106,6 +1158,7 @@ model User {
   roasting_jobs                                            RoastingJob[]
   sessions                                                 Session[]
   supplier                                                 Supplier?            @relation("SupplierUser")
+  supplier_evaluations                                     SupplierEvaluation[]
 
   @@map("users")
 }

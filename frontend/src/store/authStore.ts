@@ -15,7 +15,7 @@ interface AuthState {
   user: User | null
   token: string | null
   loading: boolean
-  login: (email: string, password: string) => Promise<void>
+  login: (identifier: string, password: string) => Promise<User>
   logout: () => Promise<void>
   loadMe: () => Promise<void>
 }
@@ -25,13 +25,14 @@ export const useAuthStore = create<AuthState>((set) => ({
   token: localStorage.getItem('accessToken'),
   loading: false,
 
-  login: async (email, password) => {
+  login: async (identifier, password) => {
     set({ loading: true })
     try {
-      const { data } = await api.post('/auth/login', { email, password })
+      const { data } = await api.post('/auth/login', { identifier, password })
       const { accessToken, user } = data.data
       localStorage.setItem('accessToken', accessToken)
       set({ token: accessToken, user, loading: false })
+      return user
     } catch (err) {
       set({ loading: false })
       throw err

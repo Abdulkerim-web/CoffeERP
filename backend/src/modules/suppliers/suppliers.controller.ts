@@ -2,19 +2,26 @@ import { Controller, Get, Post, Put, Body, Param, Query, UseGuards } from '@nest
 import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
 import { UserRole } from '@prisma/client';
 import { SuppliersService } from './suppliers.service';
+import { SupplierEvaluationsService } from './supplier-evaluations.service';
 import { CreateSupplierDto } from './dto/create-supplier.dto';
 import { UpdateSupplierDto } from './dto/update-supplier.dto';
+import { CreateSupplierWithAccountDto } from './dto/create-supplier-with-account.dto';
+import { CreateEvaluationDto } from './dto/create-evaluation.dto';
 import { PaginationDto } from '../../common/dto/pagination.dto';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { RolesGuard } from '../../common/guards/roles.guard';
 import { Roles } from '../../common/decorators/roles.decorator';
+import { CurrentUser } from '../../common/decorators/current-user.decorator';
 
 @ApiTags('Suppliers')
 @ApiBearerAuth('JWT-auth')
 @UseGuards(JwtAuthGuard, RolesGuard)
 @Controller({ path: 'suppliers', version: '1' })
 export class SuppliersController {
-  constructor(private readonly suppliersService: SuppliersService) {}
+  constructor(
+    private readonly suppliersService: SuppliersService,
+    private readonly evaluationsService: SupplierEvaluationsService,
+  ) {}
 
   @Post()
   @Roles(UserRole.GENERAL_MANAGER, UserRole.OPERATIONS_MANAGER, UserRole.INVENTORY_MANAGER)
@@ -22,6 +29,14 @@ export class SuppliersController {
   async create(@Body() dto: CreateSupplierDto) {
     const data = await this.suppliersService.create(dto);
     return { success: true, data, message: 'Supplier registered successfully' };
+  }
+
+  @Post('with-account')
+  @Roles(UserRole.GENERAL_MANAGER, UserRole.OPERATIONS_MANAGER)
+  @ApiOperation({ summary: 'Create supplier with login account' })
+  async createWithAccount(@Body() dto: CreateSupplierWithAccountDto) {
+    const result = await this.suppliersService.createWithAccount(dto);
+    return { success: true, data: result, message: 'Supplier created with account successfully' };
   }
 
   @Get()
@@ -35,6 +50,14 @@ export class SuppliersController {
   async findOne(@Param('id') id: string) {
     const data = await this.suppliersService.findOne(id);
     return { success: true, data, message: 'Supplier retrieved' };
+  }
+
+  @Get(':id/comprehensive')
+  @Roles(UserRole.GENERAL_MANAGER, UserRole.OPERATIONS_MANAGER, UserRole.INVENTORY_MANAGER)
+  @ApiOperation({ summary: 'Get comprehensive supplier profile with all related data' })
+  async getComprehensiveProfile(@Param('id') id: string) {
+    const data = await this.suppliersService.getComprehensiveProfile(id);
+    return { success: true, data, message: 'Comprehensive profile retrieved' };
   }
 
   @Put(':id')
@@ -74,5 +97,34 @@ export class SuppliersController {
   async compareSuppliers(@Body() body: { supplierIds: string[] }) {
     const data = await this.suppliersService.compareSuppliers(body.supplierIds);
     return { success: true, data, message: 'Supplier comparison completed' };
+  }
+
+  // Evaluation endpoints
+  @Post(':id/evaluations')
+  @Roles(UserRole.GENERAL_MANAGER, UserRole.OPERATIONS_MANAGER, UserRole.INVENTORY_MANAGER)
+  @ApiOperation({ summary: 'Create supplier evaluation for completed transaction' })
+  async createEvaluation(
+    @Param('id') supplierId: string,
+    @Body() dto: CreateEvaluationDto,
+    @CurrentUser() user: any,
+  ) {
+    dto.supplierId = supplierId;
+    const data = await this.evaluationsService.createEvaluation(dto, user.id);
+    return { success: true, data, message: 'Evaluation submitted successfully' };
+  }
+
+  @Get(':id/evaluations')
+  @ApiOperation({ summary: 'Get all evaluations for a supplier' })
+  async getEvaluations(@Param('id') supplierId: string) {
+    const data = await this.evaluationsService.getSupplierEvaluations(supplierId);
+    return { success: true, data, message: 'Evaluations retrieved' };
+  }
+
+  @Get(':id/evaluations/evaluatable-transactions')
+  @Roles(UserRole.GENERAL_MANAGER, UserRole.OPERATIONS_MANAGER, UserRole.INVENTORY_MANAGER)
+  @ApiOperation({ summary: 'Get transactions that can be evaluated' })
+  async getEvaluatableTransactions(@Param('id') supplierId: string) {
+    const data = await this.evaluationsService.getEvaluatableTransactions(supplierId);
+    return { success: true, data, message: 'Evaluatable transactions retrieved' };
   }
 }

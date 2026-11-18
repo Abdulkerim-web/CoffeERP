@@ -18,12 +18,20 @@ export class AuthService {
   ) {}
 
   async login(dto: LoginDto, ipAddress?: string, userAgent?: string) {
-    const user = await this.prisma.user.findUnique({
-      where: { email: dto.email.toLowerCase() },
+    // Try to find user by email first, then by employeeId (username)
+    let user = await this.prisma.user.findUnique({
+      where: { email: dto.identifier.toLowerCase() },
     });
 
+    // If not found by email, try employeeId (username)
     if (!user) {
-      throw new UnauthorizedException('Invalid email or password.');
+      user = await this.prisma.user.findUnique({
+        where: { employeeId: dto.identifier.toLowerCase() },
+      });
+    }
+
+    if (!user) {
+      throw new UnauthorizedException('Invalid username/email or password.');
     }
 
     // Check if account is locked
@@ -62,7 +70,7 @@ export class AuthService {
         );
       }
 
-      throw new UnauthorizedException('Invalid email or password.');
+      throw new UnauthorizedException('Invalid username/email or password.');
     }
 
     // Reset failed attempts on success

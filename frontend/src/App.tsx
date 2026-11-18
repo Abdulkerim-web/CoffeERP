@@ -7,6 +7,7 @@ import DashboardPage from './pages/DashboardPage'
 import OrdersPage from './pages/OrdersPage'
 import CustomersPage from './pages/CustomersPage'
 import SuppliersPage from './pages/SuppliersPage'
+import SupplierDetailPage from './pages/SupplierDetailPage'
 import InventoryPage from './pages/InventoryPage'
 import QualityPage from './pages/QualityPage'
 import ReceivingPage from './pages/ReceivingPage'
@@ -62,6 +63,7 @@ export default function App() {
         <Route path="orders" element={<OrdersPage />} />
         <Route path="customers" element={<CustomersPage />} />
         <Route path="suppliers" element={<SuppliersPage />} />
+        <Route path="suppliers/:id" element={<SupplierDetailPage />} />
         <Route path="inventory" element={<InventoryPage />} />
         <Route path="receiving" element={<ReceivingPage />} />
         <Route path="procurement" element={<ProcurementPage />} />
