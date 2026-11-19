@@ -8,7 +8,7 @@ import { UserRole } from '@prisma/client';
 
 @ApiTags('Purchasing Requests')
 @ApiBearerAuth()
-@Controller('purchasing-requests')
+@Controller({ path: 'purchasing-requests', version: '1' })
 @UseGuards(JwtAuthGuard, RolesGuard)
 export class PurchasingRequestsController {
   constructor(private readonly service: PurchasingRequestsService) {}
@@ -43,7 +43,7 @@ export class PurchasingRequestsController {
   @Roles(UserRole.GENERAL_MANAGER, UserRole.OPERATIONS_MANAGER)
   @ApiOperation({ summary: 'Accept supplier counterproposal' })
   async acceptCounterproposal(@Param('id') id: string, @Request() req: any, @Body() body: any) {
-    const data = await this.service.acceptCounterproposal(id, req.user.userId, body.notes);
+    const data = await this.service.acceptCounterproposal(id, req.user.id, body.notes);
     return { success: true, data, message: 'Counterproposal accepted' };
   }
 
@@ -51,7 +51,7 @@ export class PurchasingRequestsController {
   @Roles(UserRole.GENERAL_MANAGER, UserRole.OPERATIONS_MANAGER)
   @ApiOperation({ summary: 'Reject supplier counterproposal' })
   async rejectCounterproposal(@Param('id') id: string, @Request() req: any, @Body() body: any) {
-    const data = await this.service.rejectCounterproposal(id, req.user.userId, body.reason);
+    const data = await this.service.rejectCounterproposal(id, req.user.id, body.reason);
     return { success: true, data, message: 'Counterproposal rejected' };
   }
 
@@ -67,7 +67,7 @@ export class PurchasingRequestsController {
   @Roles(UserRole.GENERAL_MANAGER, UserRole.OPERATIONS_MANAGER)
   @ApiOperation({ summary: 'Final manager approval (only after supplier acceptance)' })
   async approveRequest(@Param('id') id: string, @Request() req: any) {
-    const data = await this.service.managerApproveRequest(id, req.user.userId);
+    const data = await this.service.managerApproveRequest(id, req.user.id);
     return { success: true, data, message: 'Request approved successfully' };
   }
 
@@ -75,7 +75,7 @@ export class PurchasingRequestsController {
   @Roles(UserRole.GENERAL_MANAGER, UserRole.OPERATIONS_MANAGER)
   @ApiOperation({ summary: 'Manager reject request' })
   async managerRejectRequest(@Param('id') id: string, @Request() req: any, @Body() body: any) {
-    const data = await this.service.managerRejectRequest(id, req.user.userId, body.reason);
+    const data = await this.service.managerRejectRequest(id, req.user.id, body.reason);
     return { success: true, data, message: 'Request rejected' };
   }
 
@@ -93,7 +93,7 @@ export class PurchasingRequestsController {
   @Roles(UserRole.SUPPLIER)
   @ApiOperation({ summary: 'Get purchasing requests for logged-in supplier' })
   async getRequestsForSupplier(@Request() req: any) {
-    const data = await this.service.getRequestsForSupplier(req.user.userId);
+    const data = await this.service.getRequestsForSupplier(req.user.id);
     return { success: true, data, message: 'Requests retrieved' };
   }
 
@@ -101,7 +101,7 @@ export class PurchasingRequestsController {
   @Roles(UserRole.SUPPLIER)
   @ApiOperation({ summary: 'Get request details (supplier view)' })
   async getRequestForSupplier(@Request() req: any, @Param('id') id: string) {
-    const data = await this.service.getRequestForSupplier(req.user.userId, id);
+    const data = await this.service.getRequestForSupplier(req.user.id, id);
     return { success: true, data, message: 'Request retrieved' };
   }
 
@@ -109,7 +109,7 @@ export class PurchasingRequestsController {
   @Roles(UserRole.SUPPLIER)
   @ApiOperation({ summary: 'Accept purchasing request' })
   async acceptRequest(@Request() req: any, @Param('id') id: string, @Body() body: any) {
-    const data = await this.service.acceptRequest(req.user.userId, id, body.notes);
+    const data = await this.service.acceptRequest(req.user.id, id, body.notes);
     return { success: true, data, message: 'Request accepted' };
   }
 
@@ -117,7 +117,7 @@ export class PurchasingRequestsController {
   @Roles(UserRole.SUPPLIER)
   @ApiOperation({ summary: 'Reject purchasing request' })
   async supplierRejectRequest(@Request() req: any, @Param('id') id: string, @Body() body: any) {
-    const data = await this.service.rejectRequest(req.user.userId, id, body.reason);
+    const data = await this.service.rejectRequest(req.user.id, id, body.reason);
     return { success: true, data, message: 'Request rejected' };
   }
 
@@ -125,7 +125,7 @@ export class PurchasingRequestsController {
   @Roles(UserRole.SUPPLIER)
   @ApiOperation({ summary: 'Submit counterproposal' })
   async counterpropose(@Request() req: any, @Param('id') id: string, @Body() body: any) {
-    const data = await this.service.counterpropose(req.user.userId, id, body);
+    const data = await this.service.counterpropose(req.user.id, id, body);
     return { success: true, data, message: 'Counterproposal submitted' };
   }
 }
