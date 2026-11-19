@@ -19,7 +19,7 @@ export class PurchasingRequestsController {
   @Roles(UserRole.GENERAL_MANAGER, UserRole.OPERATIONS_MANAGER, UserRole.INVENTORY_MANAGER)
   @ApiOperation({ summary: 'Create purchasing request to supplier' })
   async createRequest(@Request() req: any, @Body() data: any) {
-    const result = await this.service.createRequest(req.user.userId, data);
+    const result = await this.service.createRequest(req.user.id, data);
     return { success: true, data: result, message: 'Purchasing request created' };
   }
 
