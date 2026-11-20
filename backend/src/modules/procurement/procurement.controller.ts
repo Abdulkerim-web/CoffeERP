@@ -65,4 +65,18 @@ export class ProcurementController {
   async findAllOrders(@Query() query: PaginationDto) {
     return this.procurementService.findAllOrders(query);
   }
+
+  @Get('orders/outstanding')
+  @ApiOperation({ summary: 'Get outstanding purchase orders for receiving' })
+  async getOutstandingPOs() {
+    const data = await this.procurementService.getOutstandingPOs();
+    return { success: true, data, message: 'Outstanding POs retrieved' };
+  }
+
+  @Get('orders/:id/for-receiving')
+  @ApiOperation({ summary: 'Get purchase order details for receiving' })
+  async getPOForReceiving(@Param('id') id: string) {
+    const data = await this.procurementService.getPOForReceiving(id);
+    return { success: true, data, message: 'PO details retrieved' };
+  }
 }

@@ -135,4 +135,70 @@ export class ProcurementService {
     ]);
     return paginate(data, total, page, limit);
   }
+
+  /**
+   * Get outstanding Purchase Orders (SENT status, not fully received)
+   * These are POs available for receiving
+   */
+  async getOutstandingPOs() {
+    return this.prisma.purchaseOrder.findMany({
+      where: {
+        status: 'SENT', // Only sent POs
+      },
+      orderBy: { createdAt: 'desc' },
+      include: {
+        suppliers: {
+          select: { id: true, name: true, email: true, phone: true },
+        },
+        purchase_requests: {
+          include: {
+            coffee_origins: {
+              select: { id: true, name: true, code: true, region: true },
+            },
+          },
+        },
+        receiving_records: {
+          select: { id: true, grnNo: true, netWeightKg: true, status: true },
+        },
+      },
+    });
+  }
+
+  /**
+   * Get a single Purchase Order with full details for receiving
+   */
+  async getPOForReceiving(poId: string) {
+    const po = await this.prisma.purchaseOrder.findUnique({
+      where: { id: poId },
+      include: {
+        suppliers: true,
+        purchase_requests: {
+          include: {
+            coffee_origins: true,
+          },
+        },
+        receiving_records: {
+          select: { id: true, grnNo: true, netWeightKg: true, status: true, createdAt: true },
+        },
+      },
+    });
+
+    if (!po) {
+      throw new NotFoundException('Purchase Order not found');
+    }
+
+    // Calculate received quantity
+    const receivedQty = po.receiving_records
+      .filter(r => r.status === 'CONFIRMED')
+      .reduce((sum, r) => sum + r.netWeightKg, 0);
+
+    const remainingQty = po.quantityKg - receivedQty;
+
+    return {
+      ...po,
+      receivedQuantity: receivedQty,
+      remainingQuantity: remainingQty,
+      isFullyReceived: remainingQty <= 0,
+    };
+  }
 }
