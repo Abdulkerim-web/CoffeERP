@@ -569,10 +569,18 @@ export class PurchasingRequestsService {
         agreedPricePerKg: finalPricePerKg,
         totalAmount: finalTotalAmount,
         currency: request.currency,
+        deliveryDate: request.expectedDeliveryDate,
+        status: 'SENT',
+        sentAt: new Date(),
+        notes: `Generated from purchase request ${request.requestNo}. Quality: ${request.qualityRequirements || 'Standard'}. Delivery: ${request.deliveryLocation || 'TBD'}. Payment: ${request.paymentTerms || 'Standard terms'}.`,
       },
       include: {
         suppliers: true,
-        purchase_requests: true,
+        purchase_requests: {
+          include: {
+            coffee_origins: true,
+          },
+        },
       },
     });
 

@@ -15,6 +15,7 @@ export default function CreateSupplierModal({ open, onClose, onSuccess }: Create
   const [step, setStep] = useState(1);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  const [successData, setSuccessData] = useState<any>(null);
   
   const [form, setForm] = useState({
     name: '',
@@ -63,7 +64,8 @@ export default function CreateSupplierModal({ open, onClose, onSuccess }: Create
     if (!form.createAccount) return null;
     if (!form.username.trim()) return 'Username is required';
     if (form.username.length < 4) return 'Username must be at least 4 characters';
-    if (!/^[a-zA-Z0-9._-]+$/.test(form.username)) return 'Username can only contain letters, numbers, dots, underscores, and hyphens';
+    // Allow @ in usernames to match backend DTO: /^[a-zA-Z0-9@._-]+$/
+    if (!/^[a-zA-Z0-9@._-]+$/.test(form.username)) return 'Username can only contain letters, numbers, @, dots, underscores, and hyphens';
     if (!form.password) return 'Password is required';
     if (form.password.length < 8) return 'Password must be at least 8 characters';
     if (form.password !== form.confirmPassword) return 'Passwords do not match';
@@ -92,7 +94,7 @@ export default function CreateSupplierModal({ open, onClose, onSuccess }: Create
     setError('');
     
     try {
-      await api.post('/suppliers/with-account', {
+      const response = await api.post('/suppliers/with-account', {
         name: form.name,
         businessType: form.businessType,
         contactPerson: form.contactPerson,
@@ -112,10 +114,27 @@ export default function CreateSupplierModal({ open, onClose, onSuccess }: Create
         password: form.password,
       });
       
-      onSuccess();
-      resetForm();
+      // Show success confirmation instead of immediately closing
+      setSuccessData(response.data?.data);
     } catch (err: any) {
-      setError(err?.response?.data?.message || 'Failed to create supplier');
+      // Extract the most useful error message:
+      // - ConflictException returns {message, errors[]} — show the message string
+      // - ValidationPipe returns {message: string[]} — join them
+      // - Other errors return a simple message string
+      const responseData = err?.response?.data;
+      let errorMessage = 'Failed to create supplier. Please try again.';
+      if (responseData) {
+        if (typeof responseData.message === 'string') {
+          errorMessage = responseData.message;
+        } else if (Array.isArray(responseData.message)) {
+          errorMessage = responseData.message.join('. ');
+        } else if (responseData.errors && Array.isArray(responseData.errors)) {
+          errorMessage = responseData.errors.map((e: any) =>
+            typeof e === 'string' ? e : e.message
+          ).join('. ');
+        }
+      }
+      setError(errorMessage);
     } finally {
       setSaving(false);
     }
@@ -144,6 +163,13 @@ export default function CreateSupplierModal({ open, onClose, onSuccess }: Create
     });
     setStep(1);
     setError('');
+    setSuccessData(null);
+  };
+
+  const handleSuccessClose = () => {
+    resetForm();
+    onSuccess();
+    onClose();
   };
 
   const handleClose = () => {
@@ -181,6 +207,92 @@ export default function CreateSupplierModal({ open, onClose, onSuccess }: Create
           flexDirection: 'column',
         }}
       >
+        {/* SUCCESS CONFIRMATION SCREEN */}
+        {successData ? (
+          <div style={{ padding: '2.5rem 2rem', textAlign: 'center' }}>
+            <div style={{ fontSize: '4rem', marginBottom: '1rem' }}>🎉</div>
+            <h2 style={{ fontSize: '1.5rem', fontWeight: 800, color: '#10b981', marginBottom: '0.5rem' }}>
+              Supplier Created Successfully!
+            </h2>
+            <p style={{ color: 'var(--text-muted)', fontSize: '0.9rem', marginBottom: '2rem' }}>
+              The supplier and their portal account have been registered.
+            </p>
+
+            {/* Confirmation Details */}
+            <div style={{
+              display: 'grid',
+              gap: '0.75rem',
+              textAlign: 'left',
+              marginBottom: '2rem',
+              padding: '1.5rem',
+              background: 'rgba(16, 185, 129, 0.08)',
+              border: '1px solid rgba(16, 185, 129, 0.25)',
+              borderRadius: 14,
+            }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', paddingBottom: '0.75rem', borderBottom: '1px solid rgba(255,255,255,0.08)' }}>
+                <span style={{ fontSize: '0.8rem', fontWeight: 600, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>Business Name</span>
+                <span style={{ fontWeight: 700, color: 'var(--text-primary)' }}>{successData.name}</span>
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', paddingBottom: '0.75rem', borderBottom: '1px solid rgba(255,255,255,0.08)' }}>
+                <span style={{ fontSize: '0.8rem', fontWeight: 600, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>Supplier ID</span>
+                <span style={{ fontWeight: 700, color: '#10b981', fontFamily: 'monospace' }}>{successData.supplierId}</span>
+              </div>
+              {successData.accountCreated && (
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', paddingBottom: '0.75rem', borderBottom: '1px solid rgba(255,255,255,0.08)' }}>
+                  <span style={{ fontSize: '0.8rem', fontWeight: 600, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>Portal Username</span>
+                  <span style={{ fontWeight: 700, color: '#a5b4fc', fontFamily: 'monospace' }}>{successData.portalUsername}</span>
+                </div>
+              )}
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', paddingBottom: '0.75rem', borderBottom: '1px solid rgba(255,255,255,0.08)' }}>
+                <span style={{ fontSize: '0.8rem', fontWeight: 600, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>Account Status</span>
+                <span style={{ padding: '3px 10px', borderRadius: 20, fontSize: '0.75rem', fontWeight: 700, background: 'rgba(16,185,129,0.15)', color: '#10b981' }}>
+                  {successData.accountCreated ? '✓ ACTIVE' : 'No Account'}
+                </span>
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <span style={{ fontSize: '0.8rem', fontWeight: 600, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>Portal Access</span>
+                <span style={{ fontWeight: 600, color: '#3b82f6', fontSize: '0.85rem' }}>/supplier-portal</span>
+              </div>
+            </div>
+
+            {successData.accountCreated && (
+              <div style={{
+                padding: '0.875rem 1rem',
+                background: 'rgba(59, 130, 246, 0.08)',
+                border: '1px solid rgba(59, 130, 246, 0.2)',
+                borderRadius: 10,
+                fontSize: '0.82rem',
+                color: '#93c5fd',
+                marginBottom: '1.5rem',
+                lineHeight: 1.6,
+                textAlign: 'left',
+              }}>
+                ℹ️ <strong>Note:</strong> Share the username <strong style={{ color: '#a5b4fc', fontFamily: 'monospace' }}>{successData.portalUsername}</strong> and the initial password with the supplier. They can change their credentials after their first login.
+              </div>
+            )}
+
+            <div style={{ display: 'flex', gap: '0.75rem' }}>
+              <button
+                onClick={handleSuccessClose}
+                style={{
+                  flex: 1,
+                  padding: '0.875rem',
+                  background: 'linear-gradient(135deg, #10b981, #059669)',
+                  border: 'none',
+                  borderRadius: 10,
+                  color: '#fff',
+                  fontSize: '0.9rem',
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                  boxShadow: '0 4px 12px rgba(16, 185, 129, 0.3)',
+                }}
+              >
+                ✓ Done
+              </button>
+            </div>
+          </div>
+        ) : (
+          <>
         {/* Header */}
         <div style={{
           background: 'linear-gradient(135deg, #10b981 0%, #059669 100%)',
@@ -476,6 +588,8 @@ export default function CreateSupplierModal({ open, onClose, onSuccess }: Create
             </>
           )}
         </div>
+        </>
+        )}
       </div>
     </div>
   );
@@ -952,3 +1066,4 @@ function SelectField({ label, icon, value, onChange, options }: any) {
     </div>
   );
 }
+

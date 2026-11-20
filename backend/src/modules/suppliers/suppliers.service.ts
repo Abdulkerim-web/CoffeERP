@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException, ConflictException, BadRequestException } from '@nestjs/common';
+import { Injectable, NotFoundException, ConflictException, BadRequestException, Logger, InternalServerErrorException } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { CreateSupplierDto } from './dto/create-supplier.dto';
 import { UpdateSupplierDto } from './dto/update-supplier.dto';
@@ -9,6 +9,7 @@ import * as bcrypt from 'bcrypt';
 
 @Injectable()
 export class SuppliersService {
+  private readonly logger = new Logger(SuppliersService.name);
   constructor(private readonly prisma: PrismaService) {}
 
   async create(dto: CreateSupplierDto) {
@@ -18,179 +19,232 @@ export class SuppliersService {
   }
 
   async createWithAccount(dto: CreateSupplierWithAccountDto) {
+    this.logger.log(`createWithAccount: Starting supplier creation for '${dto.name}' (username: ${dto.username})`);
+
     // ═══════════════════════════════════════════════════════════════
     // GLOBAL UNIQUENESS VALIDATION
-    // Check all fields that must be unique across the entire system
+    // Check ALL records regardless of isActive to enforce true uniqueness
+    // This prevents DB constraint failures that would cause 500 errors
     // ═══════════════════════════════════════════════════════════════
 
-    const validationErrors: string[] = [];
+    const validationErrors: { field: string; message: string }[] = [];
 
     // 1. Check USERNAME uniqueness (stored in users.employeeId)
     if (dto.createAccount && dto.username) {
+      const normalizedUsername = dto.username.toLowerCase().trim();
       const existingUsername = await this.prisma.user.findUnique({
-        where: { employeeId: dto.username.toLowerCase() },
+        where: { employeeId: normalizedUsername },
       });
       if (existingUsername) {
-        validationErrors.push(`Username '${dto.username}' is already registered in the system`);
+        validationErrors.push({
+          field: 'username',
+          message: `Username '${dto.username}' is already taken. Please choose a different username.`,
+        });
       }
     }
 
     // 2. Check EMAIL uniqueness across users table
     const existingUserEmail = await this.prisma.user.findFirst({
-      where: { 
-        email: dto.email.toLowerCase(),
-      },
+      where: { email: dto.email.toLowerCase().trim() },
     });
     if (existingUserEmail) {
-      validationErrors.push(`Email '${dto.email}' is already registered to another user account`);
+      validationErrors.push({
+        field: 'email',
+        message: `Email '${dto.email}' is already registered to another user account.`,
+      });
     }
 
-    // 3. Check TIN NUMBER uniqueness across suppliers and customers
-    if (dto.tinNumber) {
+    // 3. Check TIN NUMBER uniqueness across ALL suppliers and customers (active or not)
+    if (dto.tinNumber && dto.tinNumber.trim()) {
       const [existingSupplierTin, existingCustomerTin] = await Promise.all([
         this.prisma.supplier.findFirst({
-          where: { 
-            tinNumber: dto.tinNumber,
-            isActive: true,
-          },
-          select: { name: true, supplierId: true },
+          where: { tinNumber: dto.tinNumber.trim() },
+          select: { name: true, supplierId: true, isActive: true },
         }),
         this.prisma.customer.findFirst({
-          where: { 
-            tinNumber: dto.tinNumber,
-            isActive: true,
-          },
+          where: { tinNumber: dto.tinNumber.trim() },
           select: { name: true, customerId: true },
         }),
       ]);
 
       if (existingSupplierTin) {
-        validationErrors.push(
-          `TIN Number '${dto.tinNumber}' is already registered to supplier '${existingSupplierTin.name}' (${existingSupplierTin.supplierId})`
-        );
+        validationErrors.push({
+          field: 'tinNumber',
+          message: `TIN Number '${dto.tinNumber}' is already registered to supplier '${existingSupplierTin.name}' (${existingSupplierTin.supplierId})${!existingSupplierTin.isActive ? ' [inactive]' : ''}.`,
+        });
       }
       if (existingCustomerTin) {
-        validationErrors.push(
-          `TIN Number '${dto.tinNumber}' is already registered to customer '${existingCustomerTin.name}' (${existingCustomerTin.customerId})`
-        );
+        validationErrors.push({
+          field: 'tinNumber',
+          message: `TIN Number '${dto.tinNumber}' is already registered to customer '${existingCustomerTin.name}' (${existingCustomerTin.customerId}).`,
+        });
       }
     }
 
-    // 4. Check REGISTRATION NUMBER uniqueness across suppliers
-    if (dto.registrationNo) {
+    // 4. Check REGISTRATION NUMBER uniqueness across ALL suppliers (active or not)
+    if (dto.registrationNo && dto.registrationNo.trim()) {
       const existingRegistration = await this.prisma.supplier.findFirst({
-        where: { 
-          registrationNo: dto.registrationNo,
-          isActive: true,
-        },
-        select: { name: true, supplierId: true },
+        where: { registrationNo: dto.registrationNo.trim() },
+        select: { name: true, supplierId: true, isActive: true },
       });
       if (existingRegistration) {
-        validationErrors.push(
-          `Registration Number '${dto.registrationNo}' is already registered to supplier '${existingRegistration.name}' (${existingRegistration.supplierId})`
-        );
+        validationErrors.push({
+          field: 'registrationNo',
+          message: `Registration Number '${dto.registrationNo}' is already registered to supplier '${existingRegistration.name}' (${existingRegistration.supplierId})${!existingRegistration.isActive ? ' [inactive]' : ''}.`,
+        });
       }
     }
 
-    // 5. Check PHONE NUMBER uniqueness across suppliers and customers
-    if (dto.phone && dto.phone.trim() !== '') {
+    // 5. Check PHONE NUMBER uniqueness across ALL suppliers and customers
+    if (dto.phone && dto.phone.trim()) {
       const normalizedPhone = dto.phone.trim();
       const [existingSupplierPhone, existingCustomerPhone] = await Promise.all([
         this.prisma.supplier.findFirst({
-          where: { 
-            phone: normalizedPhone,
-            isActive: true,
-          },
-          select: { name: true, supplierId: true },
+          where: { phone: normalizedPhone },
+          select: { name: true, supplierId: true, isActive: true },
         }),
         this.prisma.customer.findFirst({
-          where: { 
-            phone: normalizedPhone,
-            isActive: true,
-          },
+          where: { phone: normalizedPhone },
           select: { name: true, customerId: true },
         }),
       ]);
 
       if (existingSupplierPhone) {
-        validationErrors.push(
-          `Phone Number '${dto.phone}' is already registered to supplier '${existingSupplierPhone.name}' (${existingSupplierPhone.supplierId})`
-        );
+        validationErrors.push({
+          field: 'phone',
+          message: `Phone Number '${dto.phone}' is already registered to supplier '${existingSupplierPhone.name}' (${existingSupplierPhone.supplierId})${!existingSupplierPhone.isActive ? ' [inactive]' : ''}.`,
+        });
       }
       if (existingCustomerPhone) {
-        validationErrors.push(
-          `Phone Number '${dto.phone}' is already registered to customer '${existingCustomerPhone.name}' (${existingCustomerPhone.customerId})`
-        );
+        validationErrors.push({
+          field: 'phone',
+          message: `Phone Number '${dto.phone}' is already registered to customer '${existingCustomerPhone.name}' (${existingCustomerPhone.customerId}).`,
+        });
       }
     }
 
-    // Throw validation error with all conflicts
+    // Throw field-specific validation errors
     if (validationErrors.length > 0) {
+      this.logger.warn(`createWithAccount: Validation failed for '${dto.name}': ${JSON.stringify(validationErrors)}`);
       throw new ConflictException({
-        message: 'Cannot create supplier: duplicate values detected',
+        message: validationErrors.map(e => e.message).join(' | '),
         errors: validationErrors,
       });
     }
 
     // ═══════════════════════════════════════════════════════════════
-    // CREATE SUPPLIER WITH ACCOUNT
-    // All validations passed, proceed with creation
+    // CREATE SUPPLIER WITH ACCOUNT IN A SINGLE ATOMIC TRANSACTION
+    // If either creation fails, both are rolled back
     // ═══════════════════════════════════════════════════════════════
 
     const count = await this.prisma.supplier.count();
     const supplierId = `SUP-${String(count + 1).padStart(3, '0')}`;
-    const employeeId = dto.username?.toLowerCase() || `SUP-USER-${String(count + 1).padStart(3, '0')}`;
+    const normalizedUsername = dto.username?.toLowerCase().trim();
+    const employeeId = normalizedUsername || `sup-user-${String(count + 1).padStart(3, '0')}`;
 
-    // Use transaction to ensure atomicity
-    return this.prisma.$transaction(async (tx) => {
-      // Create user account if requested
-      let userId = null;
-      if (dto.createAccount && dto.username && dto.password) {
-        const hashedPassword = await bcrypt.hash(dto.password, 12);
-        const user = await tx.user.create({
+    try {
+      const result = await this.prisma.$transaction(async (tx) => {
+        // B. Create the supplier user account first
+        let userId: string | null = null;
+        let accountCreated = false;
+
+        if (dto.createAccount && dto.username && dto.password) {
+          this.logger.log(`createWithAccount: Creating user account for '${employeeId}'`);
+          const hashedPassword = await bcrypt.hash(dto.password, 12);
+          const user = await tx.user.create({
+            data: {
+              employeeId,
+              name: dto.name,
+              email: dto.email.toLowerCase().trim(),
+              phone: dto.phone?.trim() || '',
+              passwordHash: hashedPassword,
+              role: 'SUPPLIER',
+              status: 'ACTIVE',
+              department: 'Supplier',
+            },
+          });
+          userId = user.id;
+          accountCreated = true;
+          this.logger.log(`createWithAccount: User account created with id '${userId}'`);
+        }
+
+        // A. Create the supplier business record linked to the user account
+        this.logger.log(`createWithAccount: Creating supplier record '${supplierId}'`);
+        const supplier = await tx.supplier.create({
           data: {
-            employeeId,
+            supplierId,
             name: dto.name,
-            email: dto.email.toLowerCase(),
-            phone: dto.phone || '',
-            passwordHash: hashedPassword,
-            role: 'SUPPLIER',
-            status: 'ACTIVE',
-            department: 'Supplier',
+            contactPerson: dto.contactPerson,
+            email: dto.email.toLowerCase().trim(),
+            phone: dto.phone?.trim(),
+            address: dto.address,
+            region: dto.region,
+            taxId: dto.taxId,
+            tinNumber: dto.tinNumber?.trim(),
+            registrationNo: dto.registrationNo?.trim(),
+            businessType: dto.businessType,
+            bankName: dto.bankName,
+            bankAccountNo: dto.bankAccountNo,
+            rating: 0,
+            userId,
+            origins: dto.origins || [],
+            verificationStatus: 'PENDING',
+            notes: dto.notes,
+          },
+          include: {
+            user: {
+              select: {
+                id: true,
+                employeeId: true,
+                name: true,
+                email: true,
+                role: true,
+                status: true,
+                createdAt: true,
+              },
+            },
           },
         });
-        userId = user.id;
-      }
 
-      // Create supplier profile
-      const supplier = await tx.supplier.create({
-        data: {
-          supplierId,
-          name: dto.name,
-          contactPerson: dto.contactPerson,
-          email: dto.email.toLowerCase(),
-          phone: dto.phone,
-          address: dto.address,
-          region: dto.region,
-          taxId: dto.taxId,
-          tinNumber: dto.tinNumber,
-          registrationNo: dto.registrationNo,
-          businessType: dto.businessType,
-          bankName: dto.bankName,
-          bankAccountNo: dto.bankAccountNo,
-          rating: 0,
-          userId,
-          origins: dto.origins || [],
-          verificationStatus: 'PENDING',
-          notes: dto.notes,
-        },
-        include: {
-          user: true,
-        },
+        this.logger.log(`createWithAccount: Successfully created supplier '${supplierId}' with userId '${userId}'`);
+
+        // Return enriched result for manager confirmation
+        return {
+          ...supplier,
+          accountCreated,
+          portalUsername: accountCreated ? employeeId : null,
+          portalUrl: '/supplier-portal',
+        };
       });
 
-      return supplier;
-    });
+      return result;
+    } catch (error) {
+      // Catch any Prisma unique constraint errors that slipped through the pre-checks
+      // (e.g. race conditions or partial uniqueness enforced only at DB level)
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+        const fields = (error.meta?.target as string[]) || [];
+        this.logger.error(`createWithAccount: Prisma unique constraint failed on fields: ${fields.join(', ')}`);
+        const fieldLabel = fields.includes('tinNumber') ? 'TIN Number'
+          : fields.includes('registrationNo') ? 'Registration Number'
+          : fields.includes('phone') ? 'Phone Number'
+          : fields.includes('employeeId') ? 'Username'
+          : fields.includes('email') ? 'Email'
+          : fields.join(', ');
+        throw new ConflictException({
+          message: `${fieldLabel} is already in use by another record. Please use a different value.`,
+          errors: [{ field: fields[0], message: `${fieldLabel} already exists in the system.` }],
+        });
+      }
+
+      // Re-throw NestJS HTTP exceptions as-is
+      if (error instanceof ConflictException || error instanceof BadRequestException) {
+        throw error;
+      }
+
+      // Log unexpected errors and return a meaningful message
+      this.logger.error(`createWithAccount: Unexpected error creating supplier '${dto.name}'`, error instanceof Error ? error.stack : String(error));
+      throw new InternalServerErrorException(`Failed to create supplier account. Please check inputs and try again.`);
+    }
   }
 
   async findAll(query: PaginationDto) {
