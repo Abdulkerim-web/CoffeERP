@@ -117,6 +117,8 @@ export class ProcurementService {
         quantityKg: finalQuantityKg,
         agreedPricePerKg: finalPricePerKg,
         totalAmount: finalTotalAmount,
+        status: 'SENT',
+        sentAt: new Date(),
       },
       include: { suppliers: true, purchase_requests: true },
     });
@@ -143,7 +145,7 @@ export class ProcurementService {
   async getOutstandingPOs() {
     return this.prisma.purchaseOrder.findMany({
       where: {
-        status: 'SENT', // Only sent POs
+        status: { in: ['SENT', 'PARTIALLY_RECEIVED'] }, // Sent and partially received POs
       },
       orderBy: { createdAt: 'desc' },
       include: {
@@ -158,7 +160,7 @@ export class ProcurementService {
           },
         },
         receiving_records: {
-          select: { id: true, grnNo: true, netWeightKg: true, status: true },
+          select: { id: true, grnNo: true, netWeightKg: true, acceptedWeightKg: true, status: true },
         },
       },
     });
@@ -178,7 +180,7 @@ export class ProcurementService {
           },
         },
         receiving_records: {
-          select: { id: true, grnNo: true, netWeightKg: true, status: true, createdAt: true },
+          select: { id: true, grnNo: true, netWeightKg: true, acceptedWeightKg: true, status: true, createdAt: true },
         },
       },
     });
@@ -187,12 +189,12 @@ export class ProcurementService {
       throw new NotFoundException('Purchase Order not found');
     }
 
-    // Calculate received quantity
+    // Calculate accepted quantity (supports both ACCEPTED and legacy CONFIRMED)
     const receivedQty = po.receiving_records
-      .filter(r => r.status === 'CONFIRMED')
-      .reduce((sum, r) => sum + r.netWeightKg, 0);
+      .filter(r => ['ACCEPTED', 'CONFIRMED'].includes(r.status))
+      .reduce((sum, r) => sum + (r.acceptedWeightKg || r.netWeightKg), 0);
 
-    const remainingQty = po.quantityKg - receivedQty;
+    const remainingQty = Math.max(0, po.quantityKg - receivedQty);
 
     return {
       ...po,

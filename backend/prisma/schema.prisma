@@ -151,6 +151,7 @@ model CoffeeOrigin {
   quality_inspections   QualityInspection[]
   roasting_jobs         RoastingJob[]
   reserve_stock_targets ReserveStockTarget[]
+  receiving_records     ReceivingRecord[]
 
   @@map("coffee_origins")
 }
@@ -862,6 +863,10 @@ model QualityInspection {
   grade             CoffeeGrade?
   result            String          @default("PENDING")
   notes             String?
+  acceptedQuantityKg Float?           // For partial acceptance
+  rejectedQuantityKg Float?           // For partial acceptance
+  rejectionReasons   String?          // Detailed reasons for rejection/partial
+  inspectionDuration Int?             // Minutes taken for inspection
   createdAt         DateTime        @default(now())
   updatedAt         DateTime        @updatedAt
   users             User            @relation(fields: [inspectorId], references: [id])
@@ -877,16 +882,20 @@ model ReceivingRecord {
   grnNo               String             @unique
   supplierId          String
   purchaseOrderId     String?
+  originId            String?
   receivedDate        DateTime           @default(now())
   numberOfBags        Int
   grossWeightKg       Float
   tare                Float              @default(0)
   moisturePercent     Float              @default(0)
   netWeightKg         Float
+  acceptedWeightKg    Float?
   truckNo             String?
   driverName          String?
   notes               String?
-  status              String             @default("PENDING")
+  /// HOLDING | AWAITING_ACCEPTANCE | QUARANTINED | ACCEPTED | RETURNED
+  /// Legacy rows may still use PENDING, CONFIRMED, or REJECTED.
+  status              String             @default("HOLDING")
   confirmedAt         DateTime?
   rejectedAt          DateTime?
   rejectionReason     String?
@@ -894,6 +903,7 @@ model ReceivingRecord {
   updatedAt           DateTime           @updatedAt
   inventory_lots      InventoryLot?
   quality_inspections QualityInspection?
+  coffee_origins      CoffeeOrigin?      @relation(fields: [originId], references: [id])
   purchase_orders     PurchaseOrder?     @relation(fields: [purchaseOrderId], references: [id])
   suppliers           Supplier           @relation(fields: [supplierId], references: [id])
   evaluations         SupplierEvaluation[]
@@ -1293,6 +1303,7 @@ enum NotificationType {
   SUPPLIER_RESPONSE
   REQUEST_APPROVED
   PURCHASE_ORDER
+  QC_UPDATE
 }
 
 enum OrderStatus {

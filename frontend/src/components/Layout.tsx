@@ -12,6 +12,58 @@ const NAV_SUPPLIER = [
   },
 ];
 
+const NAV_STOREKEEPER = [
+  {
+    section: 'RECEIVING WORKFLOW',
+    links: [
+      { to: '/receiving',       icon: '📥', label: 'Receiving & GRN' },
+      { to: '/procurement',     icon: '📄', label: 'Purchase Orders' },
+    ],
+  },
+  {
+    section: 'INVENTORY',
+    links: [
+      { to: '/inventory',       icon: '🏭', label: 'Stock & Lots' },
+    ],
+  },
+  {
+    section: 'REFERENCE',
+    links: [
+      { to: '/suppliers',       icon: '🤝', label: 'Suppliers' },
+    ],
+  },
+  {
+    section: 'SYSTEM',
+    links: [
+      { to: '/notifications',   icon: '🔔', label: 'Notifications' },
+    ],
+  },
+];
+
+const NAV_QC = [
+  {
+    section: 'QC OPERATIONS',
+    links: [
+      { to: '/qc-dashboard',    icon: '🔬', label: 'QC Dashboard' },
+      { to: '/qc-inspections',  icon: '📋', label: 'My Inspections' },
+      { to: '/receiving',       icon: '📥', label: 'Receiving Records' },
+    ],
+  },
+  {
+    section: 'REFERENCE',
+    links: [
+      { to: '/suppliers',       icon: '🤝', label: 'Suppliers' },
+      { to: '/inventory',       icon: '🏭', label: 'Stock & Lots' },
+    ],
+  },
+  {
+    section: 'SYSTEM',
+    links: [
+      { to: '/notifications',   icon: '🔔', label: 'Notifications' },
+    ],
+  },
+];
+
 const NAV = [
   {
     section: 'OVERVIEW',
@@ -129,6 +181,8 @@ function getTitle(pathname: string) {
     '/encryption':     '🔒 Encryption & Security',
     '/advanced-reporting': '📈 Advanced Reporting & Business Intelligence',
     '/workflow-automation': '🔄 Workflow Automation & Integration',
+    '/qc-dashboard':    '🔬 Quality Control Dashboard',
+    '/qc-inspections':  '📋 My Inspections',
   }
   return map[pathname] ?? 'Design Flavor Coffee ERP'
 }
@@ -149,7 +203,13 @@ export default function Layout() {
   const [notifCount, setNotifCount] = useState(0)
 
   // Determine which navigation to use based on user role
-  const navigation = user?.role === 'SUPPLIER' ? NAV_SUPPLIER : NAV;
+  const navigation = user?.role === 'SUPPLIER' 
+    ? NAV_SUPPLIER 
+    : user?.role === 'QUALITY_INSPECTOR' 
+    ? NAV_QC 
+    : user?.role === 'STORE_KEEPER'
+    ? NAV_STOREKEEPER
+    : NAV;
 
   useEffect(() => {
     const fetchCount = async () => {

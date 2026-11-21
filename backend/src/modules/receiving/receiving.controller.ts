@@ -16,20 +16,22 @@ export class ReceivingController {
   constructor(private readonly receivingService: ReceivingService) {}
 
   @Post()
-  @Roles(UserRole.GENERAL_MANAGER, UserRole.OPERATIONS_MANAGER, UserRole.INVENTORY_MANAGER)
-  @ApiOperation({ summary: 'Record a new goods received note (GRN)' })
+  @Roles(UserRole.STORE_KEEPER, UserRole.INVENTORY_MANAGER)
+  @ApiOperation({ summary: 'Record a physical delivery into temporary holding' })
   async create(@Body() dto: CreateReceivingDto) {
     const data = await this.receivingService.create(dto);
-    return { success: true, data, message: 'GRN created successfully' };
+    return { success: true, data, message: 'Delivery recorded in temporary holding' };
   }
 
   @Get()
-  @ApiOperation({ summary: 'List all receiving records' })
+  @Roles(UserRole.STORE_KEEPER, UserRole.INVENTORY_MANAGER, UserRole.QUALITY_INSPECTOR, UserRole.GENERAL_MANAGER, UserRole.OPERATIONS_MANAGER)
+  @ApiOperation({ summary: 'List receiving records' })
   async findAll(@Query() query: PaginationDto) {
     return this.receivingService.findAll(query);
   }
 
   @Get(':id')
+  @Roles(UserRole.STORE_KEEPER, UserRole.INVENTORY_MANAGER, UserRole.QUALITY_INSPECTOR, UserRole.GENERAL_MANAGER, UserRole.OPERATIONS_MANAGER)
   @ApiOperation({ summary: 'Get GRN detail' })
   async findOne(@Param('id') id: string) {
     const data = await this.receivingService.findOne(id);
@@ -37,6 +39,7 @@ export class ReceivingController {
   }
 
   @Get(':id/qc-status')
+  @Roles(UserRole.STORE_KEEPER, UserRole.INVENTORY_MANAGER, UserRole.QUALITY_INSPECTOR, UserRole.GENERAL_MANAGER, UserRole.OPERATIONS_MANAGER)
   @ApiOperation({ summary: 'Check QC status for GRN' })
   async checkQcStatus(@Param('id') id: string) {
     const data = await this.receivingService.checkQcStatus(id);
@@ -44,24 +47,23 @@ export class ReceivingController {
   }
 
   @Put(':id/confirm')
-  @Roles(UserRole.GENERAL_MANAGER, UserRole.INVENTORY_MANAGER)
+  @Roles(UserRole.STORE_KEEPER)
   @HttpCode(HttpStatus.OK)
-  @ApiOperation({ summary: 'Confirm GRN and create inventory lot' })
+  @ApiOperation({ summary: 'Storekeeper confirms final acceptance and posts accepted quantity to inventory' })
   async confirm(
     @Param('id') id: string,
-    @Body('originId') originId: string,
     @Body('warehouseId') warehouseId: string,
   ) {
-    const data = await this.receivingService.confirm(id, originId, warehouseId);
-    return { success: true, data, message: 'GRN confirmed and inventory lot created' };
+    const data = await this.receivingService.confirm(id, warehouseId);
+    return { success: true, data, message: 'Accepted coffee posted to green inventory' };
   }
 
   @Put(':id/reject')
-  @Roles(UserRole.GENERAL_MANAGER, UserRole.INVENTORY_MANAGER)
+  @Roles(UserRole.STORE_KEEPER)
   @HttpCode(HttpStatus.OK)
-  @ApiOperation({ summary: 'Reject incoming delivery' })
+  @ApiOperation({ summary: 'Storekeeper records rejected coffee as quarantined/returned after QC rejection' })
   async reject(@Param('id') id: string, @Body('reason') reason: string) {
     const data = await this.receivingService.reject(id, reason);
-    return { success: true, data, message: 'GRN rejected' };
+    return { success: true, data, message: 'Rejected coffee recorded separately from usable inventory' };
   }
 }

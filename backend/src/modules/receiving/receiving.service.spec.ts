@@ -26,6 +26,9 @@ describe('ReceivingService - QC Gate', () => {
       count: jest.fn(),
       create: jest.fn(),
     },
+    warehouse: {
+      findUnique: jest.fn().mockResolvedValue({ id: 'warehouse1', name: 'Main Warehouse' }),
+    },
     $transaction: jest.fn(),
   };
 
@@ -63,11 +66,11 @@ describe('ReceivingService - QC Gate', () => {
 
       // Act & Assert
       await expect(
-        service.confirm('1', 'origin1', 'warehouse1')
+        service.confirm('1', 'warehouse1')
       ).rejects.toThrow(BadRequestException);
 
       await expect(
-        service.confirm('1', 'origin1', 'warehouse1')
+        service.confirm('1', 'warehouse1')
       ).rejects.toThrow('Quality inspection is mandatory');
     });
 
@@ -77,6 +80,7 @@ describe('ReceivingService - QC Gate', () => {
         id: '1',
         grnNo: 'GRN-2026-001',
         status: 'PENDING',
+        originId: 'origin1',
         netWeightKg: 6000,
         supplierId: 'sup1',
         quality_inspections: {
@@ -89,7 +93,7 @@ describe('ReceivingService - QC Gate', () => {
 
       // Act & Assert
       await expect(
-        service.confirm('1', 'origin1', 'warehouse1')
+        service.confirm('1', 'warehouse1')
       ).rejects.toThrow('inspection is still pending');
     });
 
@@ -99,6 +103,7 @@ describe('ReceivingService - QC Gate', () => {
         id: '1',
         grnNo: 'GRN-2026-001',
         status: 'PENDING',
+        originId: 'origin1',
         netWeightKg: 6000,
         supplierId: 'sup1',
         quality_inspections: {
@@ -112,12 +117,8 @@ describe('ReceivingService - QC Gate', () => {
 
       // Act & Assert
       await expect(
-        service.confirm('1', 'origin1', 'warehouse1')
-      ).rejects.toThrow('Cannot confirm GRN with failed quality inspection');
-
-      await expect(
-        service.confirm('1', 'origin1', 'warehouse1')
-      ).rejects.toThrow('must be returned to the supplier');
+        service.confirm('1', 'warehouse1')
+      ).rejects.toThrow('Rejected coffee cannot be accepted into usable inventory');
     });
 
     it('should ALLOW confirmation when quality inspection PASSED', async () => {
@@ -126,6 +127,7 @@ describe('ReceivingService - QC Gate', () => {
         id: '1',
         grnNo: 'GRN-2026-001',
         status: 'PENDING',
+        originId: 'origin1',
         netWeightKg: 6000,
         moisturePercent: 11.5,
         supplierId: 'sup1',
@@ -143,8 +145,12 @@ describe('ReceivingService - QC Gate', () => {
 
       const mockTransaction = jest.fn((callback) => {
         return callback({
-          receivingRecord: { update: jest.fn().mockResolvedValue({}) },
+          receivingRecord: {
+            update: jest.fn().mockResolvedValue({}),
+            findUnique: jest.fn().mockResolvedValue({ id: '1', status: 'HOLDING', inventory_lots: null }),
+          },
           inventoryLot: {
+            count: jest.fn().mockResolvedValue(10),
             create: jest.fn().mockResolvedValue({
               id: 'lot1',
               lotNo: 'LOT-2026-0011',
@@ -153,13 +159,14 @@ describe('ReceivingService - QC Gate', () => {
             }),
           },
           inventoryLedger: { create: jest.fn().mockResolvedValue({}) },
+          purchaseOrder: { findUnique: jest.fn().mockResolvedValue(null), update: jest.fn() },
         });
       });
 
       mockPrismaService.$transaction.mockImplementation(mockTransaction);
 
       // Act
-      const result = await service.confirm('1', 'origin1', 'warehouse1');
+      const result = await service.confirm('1', 'warehouse1');
 
       // Assert
       expect(result).toBeDefined();
@@ -172,6 +179,7 @@ describe('ReceivingService - QC Gate', () => {
         id: '1',
         grnNo: 'GRN-2026-001',
         status: 'PENDING',
+        originId: 'origin1',
         netWeightKg: 6000,
         moisturePercent: 11.5,
         supplierId: 'sup1',
@@ -190,21 +198,26 @@ describe('ReceivingService - QC Gate', () => {
       let capturedLotData: any;
       const mockTransaction = jest.fn((callback) => {
         return callback({
-          receivingRecord: { update: jest.fn() },
+          receivingRecord: {
+            update: jest.fn(),
+            findUnique: jest.fn().mockResolvedValue({ id: '1', status: 'HOLDING', inventory_lots: null }),
+          },
           inventoryLot: {
+            count: jest.fn().mockResolvedValue(20),
             create: jest.fn((data) => {
               capturedLotData = data.data;
               return Promise.resolve({ id: 'lot1', ...data.data });
             }),
           },
           inventoryLedger: { create: jest.fn() },
+          purchaseOrder: { findUnique: jest.fn().mockResolvedValue(null), update: jest.fn() },
         });
       });
 
       mockPrismaService.$transaction.mockImplementation(mockTransaction);
 
       // Act
-      await service.confirm('1', 'origin1', 'warehouse1');
+      await service.confirm('1', 'warehouse1');
 
       // Assert
       expect(capturedLotData.grade).toBe('SPECIALTY');
@@ -372,7 +385,7 @@ describe('ReceivingService - QC Gate', () => {
       expect(result.inspectionResult).toBe('PASSED');
       expect(result.canConfirm).toBe(true);
       expect(result.mustReturn).toBe(false);
-      expect(result.message).toContain('ready for confirmation');
+      expect(result.message).toContain('ready for Storekeeper final acceptance');
     });
 
     it('should return correct status when inspection FAILED', async () => {

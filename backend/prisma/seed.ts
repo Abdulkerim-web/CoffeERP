@@ -111,16 +111,19 @@ async function main(): Promise<void> {
     { employeeId: 'EMP-006', name: 'Solomon Girma', email: 'inventory@coffeeerp.com', role: UserRole.INVENTORY_MANAGER, department: 'Inventory' },
     { employeeId: 'EMP-007', name: 'Hana Bekele', email: 'hr@coffeeerp.com', role: UserRole.HR_MANAGER, department: 'HR' },
     { employeeId: 'EMP-008', name: 'Yonas Tadesse', email: 'driver@coffeeerp.com', role: UserRole.DELIVERY_DRIVER, department: 'Logistics' },
+    { employeeId: 'EMP-009', name: 'Bekele Worku', email: 'storekeeper@coffeeerp.com', role: UserRole.STORE_KEEPER, department: 'Warehouse' },
   ];
 
   const defaultPassword = await bcrypt.hash('Pass@123456', 12);
+  const storekeeperPassword = await bcrypt.hash('Store@123456', 12);
   for (const emp of employees) {
     const exists = await prisma.user.findUnique({ where: { email: emp.email } });
     if (!exists) {
-      await prisma.user.create({ data: { ...emp, passwordHash: defaultPassword } });
+      const passwordHash = emp.role === UserRole.STORE_KEEPER ? storekeeperPassword : defaultPassword;
+      await prisma.user.create({ data: { ...emp, passwordHash } });
     }
   }
-  console.log('✅ Sample employees seeded (password: Pass@123456)');
+  console.log('✅ Sample employees seeded (password: Pass@123456, storekeeper: Store@123456)');
 
   // ── Sample Machines ─────────────────────────────────────────
   const machines = [

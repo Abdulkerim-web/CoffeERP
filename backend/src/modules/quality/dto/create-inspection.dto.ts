@@ -1,10 +1,18 @@
 import { IsString, IsNotEmpty, IsNumber, IsOptional, IsBoolean, Min, Max } from 'class-validator';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { Transform } from 'class-transformer';
 
 export class CreateInspectionDto {
   @ApiProperty() @IsString() @IsNotEmpty() receivingRecordId: string;
-  @ApiProperty() @IsString() @IsNotEmpty() originId: string;
+  /** Ignored as a source of truth. The server copies origin from the receiving record's purchase order. */
+  @ApiPropertyOptional()
+  @IsOptional()
+  @Transform(({ value }) => (value === '' || value === null ? undefined : value))
+  @IsString()
+  originId?: string;
   @ApiPropertyOptional({ example: 300 }) @IsOptional() @IsNumber() sampleWeightG?: number;
+  @ApiPropertyOptional({ example: 300 }) @IsOptional() @IsNumber() sampleWeightGrams?: number;
+  @ApiPropertyOptional() @IsOptional() @IsNumber() @Min(0) inspectionDuration?: number;
   @ApiProperty({ example: 3 }) @IsNumber() @Min(0) primaryDefects: number;
   @ApiProperty({ example: 5 }) @IsNumber() @Min(0) secondaryDefects: number;
   @ApiProperty({ example: 11.5 }) @IsNumber() moisturePercent: number;

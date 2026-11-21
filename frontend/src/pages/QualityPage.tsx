@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react';
 import api from '../lib/api';
 import Modal, { SubmitBtn } from '../components/Modal';
 import { exportQualityPDF } from '../utils/pdfExport';
+import { useAuthStore } from '../store/authStore';
 
 /* ─── shared table styles ─── */
 const th = { padding:'0.7rem 1rem', textAlign:'left' as const, fontSize:'0.7rem', fontWeight:700, color:'var(--text-muted)', textTransform:'uppercase' as const, letterSpacing:'0.08em', borderBottom:'1px solid var(--border-subtle)', whiteSpace:'nowrap' as const };
@@ -48,10 +49,14 @@ function ScoreInput({ label, value, onChange }: { label:string; value:string; on
 const ROAST_LEVELS = ['LIGHT','MEDIUM','MEDIUM_DARK','DARK'];
 
 export default function QualityPage() {
+  const user = useAuthStore(s => s.user);
+  const isQC = user?.role === 'QUALITY_INSPECTOR';
+
   const [tab, setTab]           = useState<'inspections'|'cupping'>('inspections');
   const [inspections, setInsp]  = useState<any[]>([]);
   const [cupping, setCupping]   = useState<any[]>([]);
   const [origins, setOrigins]   = useState<any[]>([]);
+  const [pendingGrns, setPendingGrns] = useState<any[]>([]);
   const [loading, setLoad]      = useState(true);
 
   /* -- New Inspection modal -- */
@@ -85,14 +90,16 @@ export default function QualityPage() {
   async function load() {
     setLoad(true);
     try {
-      const [iRes, cRes, oRes] = await Promise.all([
+      const [iRes, cRes, oRes, gRes] = await Promise.all([
         api.get('/quality/inspections'),
         api.get('/quality/cupping'),
         api.get('/inventory/origins'),
+        api.get('/quality/pending-grns').catch(() => ({ data: { data: [] } })),
       ]);
       setInsp(Array.isArray(iRes.data?.data) ? iRes.data.data : []);
       setCupping(Array.isArray(cRes.data?.data) ? cRes.data.data : []);
       setOrigins(Array.isArray(oRes.data?.data) ? oRes.data.data : []);
+      setPendingGrns(Array.isArray(gRes.data?.data) ? gRes.data.data : []);
     } catch { setInsp([]); setCupping([]); } finally { setLoad(false); }
   }
 
@@ -121,11 +128,23 @@ export default function QualityPage() {
 
   /* -- new inspection submit -- */
   async function submitInspection(e: React.FormEvent) {
-    e.preventDefault(); setInspSaving(true);
+    e.preventDefault();
+    if (!inspForm.receivingRecordId) {
+      alert('Please select a receiving record (GRN)');
+      return;
+    }
+    const grn = pendingGrns.find((g:any) => g.id === inspForm.receivingRecordId);
+    const originId = grn?.originId || grn?.coffee_origins?.id || grn?.purchase_orders?.purchase_requests?.coffee_origins?.id;
+    if (!originId) {
+      alert('Cannot proceed: The selected receiving record has no linked coffee origin in the database. Please verify the purchase order.');
+      return;
+    }
+
+    setInspSaving(true);
     try {
       await api.post('/quality/inspections', {
-        receivingRecordId: inspForm.receivingRecordId || undefined,
-        originId: inspForm.originId,
+        receivingRecordId: inspForm.receivingRecordId,
+        originId: originId,
         sampleWeightGrams: Number(inspForm.sampleWeightGrams) || 300,
         primaryDefects: Number(inspForm.primaryDefects),
         secondaryDefects: Number(inspForm.secondaryDefects),
@@ -199,13 +218,27 @@ export default function QualityPage() {
           </p>
         </div>
         <div style={{ display:'flex', gap:8 }}>
-          {tab === 'inspections'
-            ? <button onClick={()=>setNewInspOpen(true)} style={{ padding:'8px 20px', background:'linear-gradient(135deg,#8b5cf6,#6366f1)', border:'none', borderRadius:8, color:'#fff', fontSize:13, fontWeight:700, cursor:'pointer' }}>+ New Inspection</button>
-            : <button onClick={()=>setNewCupOpen(true)}  style={{ padding:'8px 20px', background:'linear-gradient(135deg,#06b6d4,#3b82f6)', border:'none', borderRadius:8, color:'#fff', fontSize:13, fontWeight:700, cursor:'pointer' }}>+ New Cupping</button>
-          }
+          {isQC && (
+            tab === 'inspections'
+              ? <button onClick={()=>{ resetInspForm(); setNewInspOpen(true); }} style={{ padding:'8px 20px', background:'linear-gradient(135deg,#8b5cf6,#6366f1)', border:'none', borderRadius:8, color:'#fff', fontSize:13, fontWeight:700, cursor:'pointer' }}>+ New Inspection</button>
+              : <button onClick={()=>setNewCupOpen(true)}  style={{ padding:'8px 20px', background:'linear-gradient(135deg,#06b6d4,#3b82f6)', border:'none', borderRadius:8, color:'#fff', fontSize:13, fontWeight:700, cursor:'pointer' }}>+ New Cupping</button>
+          )}
           <button onClick={()=>exportQualityPDF(inspections)} style={{ padding:'8px 14px', background:'rgba(16,185,129,0.1)', border:'1px solid rgba(16,185,129,0.3)', borderRadius:8, color:'#10b981', fontSize:12, fontWeight:700, cursor:'pointer' }}>⬇️ Export PDF</button>
         </div>
       </div>
+
+      {!isQC && (
+        <div style={{ padding:'12px 18px', background:'rgba(99,102,241,0.08)', borderRadius:10, border:'1px solid rgba(99,102,241,0.25)', display:'flex', alignItems:'center', justifyContent:'space-between', flexWrap:'wrap', gap:10 }}>
+          <div style={{ display:'flex', alignItems:'center', gap:10 }}>
+            <span style={{ fontSize:20 }}>🛡️</span>
+            <div>
+              <div style={{ fontSize:13, fontWeight:700, color:'var(--text-1)' }}>Quality Assurance Audit & Historical Records (Read-Only)</div>
+              <div style={{ fontSize:11, color:'var(--text-muted)' }}>Quality inspections, sample testing, scoring, and pass/reject decisions are restricted exclusively to authorized QC Officers.</div>
+            </div>
+          </div>
+          <span style={{ fontSize:11, fontWeight:700, color:'#8b5cf6', background:'rgba(139,92,246,0.15)', padding:'3px 10px', borderRadius:20 }}>QC DECISIONS RESTRICTED</span>
+        </div>
+      )}
 
       {/* Stats Cards */}
       <div style={{ display:'grid', gridTemplateColumns:'repeat(auto-fit,minmax(150px,1fr))', gap:12 }}>
@@ -295,22 +328,26 @@ export default function QualityPage() {
                       <td style={{...td,fontSize:'0.75rem'}}>{ins.createdAt ? new Date(ins.createdAt).toLocaleDateString() : '—'}</td>
                       <td style={{...td, whiteSpace:'nowrap'}}>
                         {(!ins.result || ins.result === 'PENDING') ? (
-                          <div style={{ display:'flex', gap:6 }}>
-                            <button
-                              onClick={()=>passInspection(ins.id)}
-                              style={{...btnBase, background:'rgba(16,185,129,.15)', color:'#10b981'}}
-                              onMouseEnter={e=>(e.currentTarget.style.opacity='0.8')}
-                              onMouseLeave={e=>(e.currentTarget.style.opacity='1')}>
-                              Pass
-                            </button>
-                            <button
-                              onClick={()=>{ setRejectId(ins.id); setRejectOpen(true); }}
-                              style={{...btnBase, background:'rgba(244,63,94,.15)', color:'#f43f5e'}}
-                              onMouseEnter={e=>(e.currentTarget.style.opacity='0.8')}
-                              onMouseLeave={e=>(e.currentTarget.style.opacity='1')}>
-                              Reject
-                            </button>
-                          </div>
+                          isQC ? (
+                            <div style={{ display:'flex', gap:6 }}>
+                              <button
+                                onClick={()=>passInspection(ins.id)}
+                                style={{...btnBase, background:'rgba(16,185,129,.15)', color:'#10b981'}}
+                                onMouseEnter={e=>(e.currentTarget.style.opacity='0.8')}
+                                onMouseLeave={e=>(e.currentTarget.style.opacity='1')}>
+                                Pass
+                              </button>
+                              <button
+                                onClick={()=>{ setRejectId(ins.id); setRejectOpen(true); }}
+                                style={{...btnBase, background:'rgba(244,63,94,.15)', color:'#f43f5e'}}
+                                onMouseEnter={e=>(e.currentTarget.style.opacity='0.8')}
+                                onMouseLeave={e=>(e.currentTarget.style.opacity='1')}>
+                                Reject
+                              </button>
+                            </div>
+                          ) : (
+                            <span style={{ fontSize:11, color:'var(--text-muted)', fontStyle:'italic' }}>🔒 QC Decision Required</span>
+                          )
                         ) : (
                           <span style={{ fontSize:11, color:'var(--text-muted)' }}>—</span>
                         )}
@@ -382,22 +419,26 @@ export default function QualityPage() {
                         <td style={td}><Badge status={s.isFinalized ? 'FINALIZED' : 'DRAFT'}/></td>
                         <td style={{...td, whiteSpace:'nowrap'}}>
                           {!s.isFinalized ? (
-                            <div style={{ display:'flex', gap:6 }}>
-                              <button
-                                onClick={()=>{ setScoreId(s.id); setScoreOpen(true); }}
-                                style={{...btnBase, background:'rgba(6,182,212,.15)', color:'#06b6d4'}}
-                                onMouseEnter={e=>(e.currentTarget.style.opacity='0.8')}
-                                onMouseLeave={e=>(e.currentTarget.style.opacity='1')}>
-                                Score
-                              </button>
-                              <button
-                                onClick={()=>finalizeCupping(s.id)}
-                                style={{...btnBase, background:'rgba(99,102,241,.15)', color:'#6366f1'}}
-                                onMouseEnter={e=>(e.currentTarget.style.opacity='0.8')}
-                                onMouseLeave={e=>(e.currentTarget.style.opacity='1')}>
-                                Finalize
-                              </button>
-                            </div>
+                            isQC ? (
+                              <div style={{ display:'flex', gap:6 }}>
+                                <button
+                                  onClick={()=>{ setScoreId(s.id); setScoreOpen(true); }}
+                                  style={{...btnBase, background:'rgba(6,182,212,.15)', color:'#06b6d4'}}
+                                  onMouseEnter={e=>(e.currentTarget.style.opacity='0.8')}
+                                  onMouseLeave={e=>(e.currentTarget.style.opacity='1')}>
+                                  Score
+                                </button>
+                                <button
+                                  onClick={()=>finalizeCupping(s.id)}
+                                  style={{...btnBase, background:'rgba(99,102,241,.15)', color:'#6366f1'}}
+                                  onMouseEnter={e=>(e.currentTarget.style.opacity='0.8')}
+                                  onMouseLeave={e=>(e.currentTarget.style.opacity='1')}>
+                                  Finalize
+                                </button>
+                              </div>
+                            ) : (
+                              <span style={{ fontSize:11, color:'var(--text-muted)', fontStyle:'italic' }}>🔒 QC Decision Required</span>
+                            )
                           ) : (
                             <span style={{ fontSize:11, color:'var(--text-muted)' }}>Finalized</span>
                           )}
@@ -413,21 +454,63 @@ export default function QualityPage() {
       )}
 
       {/* MODAL — New Inspection */}
-      <Modal open={newInspOpen} onClose={()=>{setNewInspOpen(false);resetInspForm();}} title="New Quality Inspection" icon="🔬" width={620}>
+      <Modal open={newInspOpen} onClose={()=>{setNewInspOpen(false);resetInspForm();}} title="New Quality Inspection" icon="🔬" width={640}>
         <form onSubmit={submitInspection}>
-          <div className="modal-row">
-            <div className="modal-field">
-              <label className="modal-label">Receiving Record ID</label>
-              <input className="modal-input" value={inspForm.receivingRecordId} onChange={e=>fi('receivingRecordId',e.target.value)} placeholder="GRN record ID (optional)"/>
-            </div>
-            <div className="modal-field">
-              <label className="modal-label">Coffee Origin *</label>
-              <select className="modal-input modal-select" required value={inspForm.originId} onChange={e=>fi('originId',e.target.value)}>
-                <option value="">— Select Origin —</option>
-                {origins.map((o:any)=><option key={o.id} value={o.id}>{o.name}{o.region?` (${o.region})`:''}</option>)}
-              </select>
-            </div>
-          </div>
+          {(() => {
+            const selectedGrn = pendingGrns.find((g:any) => g.id === inspForm.receivingRecordId);
+            const originObj = selectedGrn?.coffee_origins || selectedGrn?.purchase_orders?.purchase_requests?.coffee_origins;
+            const originId = selectedGrn?.originId || originObj?.id;
+
+            return (
+              <>
+                <div className="modal-field" style={{ marginBottom: 16 }}>
+                  <label className="modal-label">Receiving Record (GRN) Awaiting QC *</label>
+                  <select className="modal-input modal-select" required value={inspForm.receivingRecordId} onChange={e=>{
+                    fi('receivingRecordId', e.target.value);
+                    const grn = pendingGrns.find((g:any) => g.id === e.target.value);
+                    const orig = grn?.originId || grn?.coffee_origins?.id || grn?.purchase_orders?.purchase_requests?.coffee_origins?.id;
+                    if (orig) fi('originId', orig);
+                  }}>
+                    <option value="">— Select Pending Delivery / GRN —</option>
+                    {pendingGrns.map((g:any)=>{
+                      const gOrigin = g.coffee_origins || g.purchase_orders?.purchase_requests?.coffee_origins;
+                      return (
+                        <option key={g.id} value={g.id}>
+                          {g.grnNo} — {g.suppliers?.name || 'Unknown'} — {gOrigin?.name || 'Origin N/A'} — {g.netWeightKg?.toLocaleString()} kg
+                          {g.purchase_orders?.orderNo ? ` (${g.purchase_orders.orderNo})` : ''}
+                        </option>
+                      );
+                    })}
+                  </select>
+                  {pendingGrns.length === 0 && (
+                    <div style={{ fontSize:11, color:'#f59e0b', marginTop:4 }}>No pending deliveries currently awaiting inspection in Temporary Holding</div>
+                  )}
+                </div>
+
+                {selectedGrn && (
+                  <div style={{ padding:'12px 16px', background:'rgba(13,148,136,.08)', borderRadius:10, border:'1px solid rgba(13,148,136,.25)', marginBottom:16 }}>
+                    <div style={{ fontSize:11, fontWeight:700, color:'#0d9488', marginBottom:8, display:'flex', justifyContent:'space-between' }}>
+                      <span>📋 AUTHORITATIVE SOURCE RECORDS (AUTO-POPULATED & IMMUTABLE)</span>
+                      <span style={{ fontSize:10, color:'var(--text-muted)' }}>🔒 Read-Only</span>
+                    </div>
+                    <div style={{ display:'grid', gridTemplateColumns:'1fr 1fr', gap:8, fontSize:12 }}>
+                      <div><span style={{ color:'var(--text-muted)' }}>GRN Reference:</span> <strong style={{ color:'var(--text-1)' }}>{selectedGrn.grnNo}</strong></div>
+                      <div><span style={{ color:'var(--text-muted)' }}>Supplier:</span> <strong style={{ color:'var(--text-1)' }}>{selectedGrn.suppliers?.name || '—'}</strong></div>
+                      <div><span style={{ color:'var(--text-muted)' }}>Coffee Origin:</span> <strong style={{ color: originObj ? '#f59e0b' : '#f43f5e' }}>{originObj?.name || '⚠️ Origin Missing'} {originObj?.region ? `(${originObj.region})` : ''}</strong></div>
+                      <div><span style={{ color:'var(--text-muted)' }}>Purchase Order:</span> <strong style={{ color:'#6366f1' }}>{selectedGrn.purchase_orders?.orderNo || 'Direct / None'}</strong></div>
+                      <div><span style={{ color:'var(--text-muted)' }}>Weighed Quantity:</span> <strong style={{ color:'#10b981' }}>{selectedGrn.netWeightKg?.toLocaleString()} kg</strong> ({selectedGrn.numberOfBags} bags)</div>
+                      <div><span style={{ color:'var(--text-muted)' }}>Dock Moisture:</span> <strong>{selectedGrn.moisturePercent || '—'}%</strong></div>
+                    </div>
+                    {!originId && (
+                      <div style={{ marginTop:8, padding:'8px 12px', background:'rgba(244,63,94,.15)', borderRadius:6, color:'#f43f5e', fontSize:12, fontWeight:700 }}>
+                        ⚠️ Missing Origin: The database record for this delivery lacks a verified coffee origin. Inspection cannot proceed until procurement links the origin.
+                      </div>
+                    )}
+                  </div>
+                )}
+              </>
+            );
+          })()}
           <div className="modal-row">
             <div className="modal-field">
               <label className="modal-label">Sample Weight (g)</label>

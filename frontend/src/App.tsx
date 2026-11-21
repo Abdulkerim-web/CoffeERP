@@ -43,6 +43,8 @@ import { EncryptionPage } from './pages/EncryptionPage'
 import { AdvancedReportingPage } from './pages/AdvancedReportingPage'
 import { WorkflowAutomationPage } from './pages/WorkflowAutomationPage'
 import SupplierPortalPage from './pages/SupplierPortalPage'
+import QCDashboardPage from './pages/QCDashboardPage'
+import QCInspectionsPage from './pages/QCInspectionsPage'
 
 function RequireAuth({ children }: { children: React.ReactNode }) {
   const token = useAuthStore(s => s.token)
@@ -99,6 +101,8 @@ export default function App() {
         <Route path="advanced-reporting" element={<AdvancedReportingPage />} />
         <Route path="workflow-automation" element={<WorkflowAutomationPage />} />
         <Route path="supplier-portal" element={<SupplierPortalPage />} />
+        <Route path="qc-dashboard" element={<QCDashboardPage />} />
+        <Route path="qc-inspections" element={<QCInspectionsPage />} />
       </Route>
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>

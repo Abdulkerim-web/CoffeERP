@@ -57,6 +57,17 @@ const badgeMap: Record<string,{bg:string;text:string}> = {
   SOLD:         { bg:'rgba(6,182,212,.18)',   text:'#06b6d4' },
   CREDIT:       { bg:'rgba(16,185,129,.18)',  text:'#10b981' },
   DEBIT:        { bg:'rgba(239,68,68,.18)',   text:'#ef4444' },
+  SENT:         { bg:'rgba(99,102,241,.18)',  text:'#6366f1' },
+  PARTIALLY_RECEIVED: { bg:'rgba(245,158,11,.18)', text:'#f59e0b' },
+  FULLY_RECEIVED:     { bg:'rgba(16,185,129,.18)', text:'#10b981' },
+  ACCEPTED:     { bg:'rgba(16,185,129,.18)',  text:'#10b981' },
+  COUNTERPROPOSED: { bg:'rgba(245,158,11,.18)', text:'#f59e0b' },
+  CONFIRMED:    { bg:'rgba(16,185,129,.18)',  text:'#10b981' },
+  PARTIAL:      { bg:'rgba(245,158,11,.18)',  text:'#f59e0b' },
+  HOLDING:      { bg:'rgba(99,102,241,.15)',  text:'#818cf8' },
+  AWAITING_ACCEPTANCE: { bg:'rgba(14,165,233,.15)', text:'#0ea5e9' },
+  QUARANTINED:  { bg:'rgba(239,68,68,.2)',    text:'#ef4444' },
+  RETURNED:     { bg:'rgba(239,68,68,.15)',   text:'#f43f5e' },
 };
 
 export function Badge({ status }: { status: string }) {

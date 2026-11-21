@@ -6,6 +6,7 @@ const DEMOS = [
   { label: 'General Manager', email: 'admin@coffeeerp.com',      pass: 'Admin@123456' },
   { label: 'Accountant',      email: 'accountant@coffeeerp.com', pass: 'Pass@123456' },
   { label: 'Sales Rep',       email: 'sales@coffeeerp.com',      pass: 'Pass@123456' },
+  { label: 'QC Officer',      email: 'qc@coffeeerp.com',         pass: 'QC@123456', highlight: true },
   { label: 'Supplier Demo',   email: 'demo.supplier@flavorcoffee.et', pass: 'supplier123', highlight: true },
 ]
 
@@ -24,6 +25,8 @@ export default function LoginPage() {
       // Redirect based on role
       if (user?.role === 'SUPPLIER') {
         navigate('/supplier-portal')
+      } else if (user?.role === 'QUALITY_INSPECTOR') {
+        navigate('/qc-dashboard')
       } else {
         navigate('/dashboard')
       }
