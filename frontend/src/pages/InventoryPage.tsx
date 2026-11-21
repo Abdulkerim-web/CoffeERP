@@ -16,7 +16,7 @@ export default function InventoryPage() {
   const [loading, setLoad]    = useState(true);
   const [open, setOpen]       = useState(false);
   const [saving, setSave]     = useState(false);
-  const [typeFilter, setTypeFilter] = useState<'ALL' | 'GREEN' | 'ROASTED'>('ALL');
+  const [typeFilter, setTypeFilter] = useState<'ALL' | 'GREEN' | 'ROASTED' | 'GROUND'>('ALL');
   const [form, setForm]       = useState({ lotNo:'', originId:'', warehouseId:'', type:'GREEN', totalWeightKg:0, pricePerKg:0, harvestYear:2025, grade:'GRADE_1', processingMethod:'WASHED', notes:'' });
 
   useEffect(()=>{ load(); },[]);
@@ -67,9 +67,10 @@ export default function InventoryPage() {
       </div>
       <div style={{ display:'grid', gridTemplateColumns:'repeat(auto-fit,minmax(150px,1fr))', gap:12 }}>
         {[
-          ['Total Stock',`${((summary?.totalGreenKg||0)+(summary?.totalRoastedKg||0)).toLocaleString()} kg`,'📦','#6366f1'],
+          ['Total Stock',`${((summary?.totalGreenKg||0)+(summary?.totalRoastedKg||0)+(summary?.totalGroundKg||0)).toLocaleString()} kg`,'📦','#6366f1'],
           ['Green Beans',`${((summary?.totalGreenKg||0)/1000).toFixed(1)}K kg`,'🌿','#10b981'],
           ['Roasted',`${((summary?.totalRoastedKg||0)/1000).toFixed(1)}K kg`,'☕','#f59e0b'],
+          ['Ground Coffee',`${((summary?.totalGroundKg||0)).toLocaleString()} kg`,'📦','#c084fc'],
           ['Low Stock Alerts',summary?.lowStockAlerts||0,'⚠️','#f43f5e'],
           ['Stock Value',`ETB ${(totalValue/1000000).toFixed(1)}M`,'💰','#06b6d4'],
         ].map(([l,v,i,c])=>(
@@ -80,11 +81,12 @@ export default function InventoryPage() {
           </div>
         ))}
       </div>
-      <div style={{ display:'flex', gap:8, alignItems:'center', borderBottom:'1px solid var(--border-subtle)', paddingBottom:8 }}>
+      <div style={{ display:'flex', gap:8, alignItems:'center', borderBottom:'1px solid var(--border-subtle)', paddingBottom:8, flexWrap:'wrap' }}>
         {[
           { key:'ALL', label:`All Lots (${lots.length})` },
           { key:'GREEN', label:`🌿 Green Coffee (${lots.filter(l=>l.type==='GREEN').length})` },
           { key:'ROASTED', label:`☕ Roasted Coffee (${lots.filter(l=>l.type==='ROASTED').length})` },
+          { key:'GROUND', label:`📦 Ground Coffee (${lots.filter(l=>l.type==='GROUND').length})` },
         ].map(b=>(
           <button
             key={b.key}
@@ -156,7 +158,9 @@ export default function InventoryPage() {
             <div className="modal-field"><label className="modal-label">Lot No (auto-generated if empty)</label><input className="modal-input" value={form.lotNo} onChange={e=>f('lotNo',e.target.value)} placeholder="LOT-2026-008 (optional)"/></div>
             <div className="modal-field"><label className="modal-label">Type *</label>
               <select className="modal-input modal-select" value={form.type} onChange={e=>f('type',e.target.value)}>
-                <option value="GREEN">GREEN BEANS</option><option value="ROASTED">ROASTED</option>
+                <option value="GREEN">GREEN BEANS</option>
+                <option value="ROASTED">ROASTED WHOLE BEANS</option>
+                <option value="GROUND">GROUND COFFEE</option>
               </select>
             </div>
           </div>

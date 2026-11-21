@@ -53,6 +53,8 @@ const badgeMap: Record<string,{bg:string;text:string}> = {
   FINALIZED:    { bg:'rgba(99,102,241,.18)',  text:'#6366f1' },
   GREEN:        { bg:'rgba(16,185,129,.18)',  text:'#10b981' },
   ROASTED:      { bg:'rgba(245,158,11,.18)',  text:'#f59e0b' },
+  GROUND:       { bg:'rgba(168,85,247,.18)',  text:'#a855f7' },
+  SCHEDULED:    { bg:'rgba(59,130,246,.18)',  text:'#3b82f6' },
   PACKED:       { bg:'rgba(99,102,241,.18)',  text:'#6366f1' },
   SOLD:         { bg:'rgba(6,182,212,.18)',   text:'#06b6d4' },
   CREDIT:       { bg:'rgba(16,185,129,.18)',  text:'#10b981' },

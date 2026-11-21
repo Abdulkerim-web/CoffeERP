@@ -150,6 +150,7 @@ model CoffeeOrigin {
   purchase_requests     PurchaseRequest[]
   quality_inspections   QualityInspection[]
   roasting_jobs         RoastingJob[]
+  grinding_jobs         GrindingJob[]
   reserve_stock_targets ReserveStockTarget[]
   receiving_records     ReceivingRecord[]
 
@@ -408,6 +409,8 @@ model InventoryLot {
   roasting_jobs                                                               RoastingJob[]
   roasting_job_lots                                                           RoastingJobLot[]
   roasting_batch_output                                                       RoastingBatch?         @relation("roasting_batch_output_lot")
+  grinding_output                                                             GrindingJob?           @relation("grinding_job_output_lot")
+  grinding_job_lots                                                           GrindingJobLot[]
 
   @@map("inventory_lots")
 }
@@ -503,6 +506,7 @@ model Machine {
   maintenance_logs      MaintenanceLog[]
   maintenance_schedules MaintenanceSchedule[]
   roasting_jobs         RoastingJob[]
+  grinding_jobs         GrindingJob[]
 
   @@map("machines")
 }
@@ -1169,6 +1173,7 @@ model User {
   purchase_requests_purchase_requests_requestedByIdTousers PurchaseRequest[]    @relation("purchase_requests_requestedByIdTousers")
   quality_inspections                                      QualityInspection[]
   roasting_jobs                                            RoastingJob[]
+  grinding_jobs                                            GrindingJob[]
   sessions                                                 Session[]
   supplier                                                 Supplier?            @relation("SupplierUser")
   supplier_evaluations                                     SupplierEvaluation[]
@@ -1231,6 +1236,52 @@ model RoastingJobLot {
 
   @@unique([roastingJobId, inventoryLotId])
   @@map("roasting_job_lots")
+}
+
+model GrindingJob {
+  id                 String           @id @default(uuid())
+  jobNo              String           @unique
+  originId           String
+  roastLevel         RoastLevel
+  grindSize          String?
+  machineId          String?
+  assignedOperatorId String?
+  plannedInputKg     Float
+  actualInputKg      Float?
+  actualOutputKg     Float?
+  lossKg             Float?
+  yieldPercent       Float?
+  lossPercent        Float?
+  status             String           @default("SCHEDULED")
+  scheduledAt        DateTime?
+  startedAt          DateTime?
+  completedAt        DateTime?
+  notes              String?
+  outputLotId        String?          @unique
+  createdAt          DateTime         @default(now())
+  updatedAt          DateTime         @updatedAt
+  grinding_job_lots  GrindingJobLot[]
+  coffee_origins     CoffeeOrigin     @relation(fields: [originId], references: [id])
+  output_lot         InventoryLot?    @relation("grinding_job_output_lot", fields: [outputLotId], references: [id])
+  machines           Machine?         @relation(fields: [machineId], references: [id])
+  users              User?            @relation(fields: [assignedOperatorId], references: [id])
+
+  @@map("grinding_jobs")
+}
+
+model GrindingJobLot {
+  id             String       @id @default(uuid())
+  grindingJobId  String
+  inventoryLotId String
+  allocatedKg    Float
+  consumedKg     Float?
+  sequence       Int          @default(1)
+  createdAt      DateTime     @default(now())
+  grinding_jobs  GrindingJob  @relation(fields: [grindingJobId], references: [id], onDelete: Cascade)
+  inventory_lots InventoryLot @relation(fields: [inventoryLotId], references: [id])
+
+  @@unique([grindingJobId, inventoryLotId])
+  @@map("grinding_job_lots")
 }
 
 enum ApprovalStatus {

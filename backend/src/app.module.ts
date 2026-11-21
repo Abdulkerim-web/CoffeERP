@@ -13,6 +13,7 @@ import { QualityModule } from './modules/quality/quality.module';
 import { MachinesModule } from './modules/machines/machines.module';
 import { InventoryModule } from './modules/inventory/inventory.module';
 import { RoastingModule } from './modules/roasting/roasting.module';
+import { GrindingModule } from './modules/grinding/grinding.module';
 import { PackagingModule } from './modules/packaging/packaging.module';
 import { CustomersModule } from './modules/customers/customers.module';
 import { OrdersModule } from './modules/orders/orders.module';
@@ -73,6 +74,7 @@ import { PurchasingRequestsModule } from './modules/purchasing-requests/purchasi
     MachinesModule,
     InventoryModule,
     RoastingModule,
+    GrindingModule,
     PackagingModule,
     CustomersModule,
     OrdersModule,

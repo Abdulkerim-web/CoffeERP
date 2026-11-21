@@ -6,20 +6,85 @@ import { PaginationDto, paginate } from '../../common/dto/pagination.dto';
 export class InventoryService {
   constructor(private readonly prisma: PrismaService) {}
 
-  async findAllLots(query: PaginationDto) {
+  async findAllLots(query: PaginationDto & { type?: string; originId?: string; roastLevel?: any; warehouseId?: string }) {
     const { page = 1, limit = 20, search } = query;
     const skip = (page - 1) * limit;
-    const where: any = search ? { lotNo: { contains: search, mode: 'insensitive' } } : {};
+    const where: any = {};
+    if (search) where.lotNo = { contains: search, mode: 'insensitive' };
+    if (query.type) where.type = query.type;
+    if (query.originId) where.originId = query.originId;
+    if (query.roastLevel) where.roastLevel = query.roastLevel;
+    if (query.warehouseId) where.warehouseId = query.warehouseId;
+
     const [data, total] = await Promise.all([
-      this.prisma.inventoryLot.findMany({ where, skip, take: limit, orderBy: { createdAt: 'desc' },
-        include: { coffee_origins: true, warehouses: true } }),
+      this.prisma.inventoryLot.findMany({
+        where,
+        skip,
+        take: limit,
+        orderBy: { createdAt: 'desc' },
+        include: {
+          coffee_origins: true,
+          warehouses: true,
+          roasting_batch_output: {
+            select: {
+              id: true,
+              batchNo: true,
+              roastLevel: true,
+              greenInputKg: true,
+              roastedOutputKg: true,
+              yieldPercent: true,
+            },
+          },
+          grinding_output: {
+            select: {
+              id: true,
+              jobNo: true,
+              grindSize: true,
+              actualInputKg: true,
+              actualOutputKg: true,
+              yieldPercent: true,
+            },
+          },
+        },
+      }),
       this.prisma.inventoryLot.count({ where }),
     ]);
     return paginate(data, total, page, limit);
   }
 
   async findOneLot(id: string) {
-    const lot = await this.prisma.inventoryLot.findUnique({ where: { id }, include: { coffee_origins: true, warehouses: true } });
+    const lot = await this.prisma.inventoryLot.findUnique({
+      where: { id },
+      include: {
+        coffee_origins: true,
+        warehouses: true,
+        roasting_batch_output: {
+          include: {
+            roasting_jobs: {
+              include: {
+                coffee_origins: true,
+              },
+            },
+          },
+        },
+        grinding_output: {
+          include: {
+            coffee_origins: true,
+            machines: true,
+            users: { select: { id: true, name: true, email: true } },
+          },
+        },
+        inventory_ledger: {
+          orderBy: { createdAt: 'desc' },
+        },
+        receiving_records: {
+          include: {
+            suppliers: { select: { id: true, name: true, supplierId: true } },
+            purchase_orders: { select: { id: true, orderNo: true } },
+          },
+        },
+      },
+    });
     if (!lot) throw new NotFoundException('Lot not found');
     return lot;
   }
@@ -32,11 +97,24 @@ export class InventoryService {
   }
 
   async getSummary() {
-    const lots = await this.prisma.inventoryLot.findMany({ where: { isActive: true }, include: { coffee_origins: true, warehouses: true }, orderBy: { availableWeightKg: 'desc' } });
+    const lots = await this.prisma.inventoryLot.findMany({
+      where: { isActive: true },
+      include: { coffee_origins: true, warehouses: true },
+      orderBy: { availableWeightKg: 'desc' },
+    });
     const totalGreenKg = lots.filter((l: any) => l.type === 'GREEN').reduce((s: number, l: any) => s + l.availableWeightKg, 0);
     const totalRoastedKg = lots.filter((l: any) => l.type === 'ROASTED').reduce((s: number, l: any) => s + l.availableWeightKg, 0);
+    const totalGroundKg = lots.filter((l: any) => l.type === 'GROUND').reduce((s: number, l: any) => s + l.availableWeightKg, 0);
     const lowStock = lots.filter((l: any) => l.availableWeightKg < 500);
-    return { totalGreenKg, totalRoastedKg, totalLots: lots.length, lowStockAlerts: lowStock.length, lots, lowStock };
+    return {
+      totalGreenKg,
+      totalRoastedKg,
+      totalGroundKg,
+      totalLots: lots.length,
+      lowStockAlerts: lowStock.length,
+      lots,
+      lowStock,
+    };
   }
 
 

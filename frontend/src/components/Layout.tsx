@@ -87,6 +87,7 @@ const NAV = [
     links: [
       // { to: '/processing',    icon: '🌿', label: 'Processing' },  // DEPRECATED: Phase 2C
       { to: '/roasting',      icon: '🔥', label: 'Roasting' },
+      { to: '/grinding',      icon: '☕', label: 'Grinding' },
       { to: '/packaging',     icon: '📦', label: 'Packaging' },
       { to: '/yield-loss',    icon: '📉', label: 'Yield Loss' },
       { to: '/machines',      icon: '⚙️', label: 'Machines' },

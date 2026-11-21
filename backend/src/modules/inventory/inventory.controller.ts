@@ -14,7 +14,7 @@ import { InventoryService } from './inventory.service';
 export class InventoryController {
   constructor(private readonly svc: InventoryService) {}
 
-  @Get()          async findAll(@Query() q: PaginationDto) { return this.svc.findAllLots(q); }
+  @Get()          async findAll(@Query() q: PaginationDto & { type?: string; originId?: string; roastLevel?: string; warehouseId?: string }) { return this.svc.findAllLots(q); }
   @Get('summary') async getSummary() { return { success: true, data: await this.svc.getSummary(), message: 'Summary retrieved' }; }
   @Get('warehouses') async getWarehouses() { return { success: true, data: await this.svc.getWarehouses(), message: 'Warehouses retrieved' }; }
   @Get('origins') async getOrigins() { return { success: true, data: await this.svc.getOrigins(), message: 'Origins retrieved' }; }
