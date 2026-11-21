@@ -1,0 +1,637 @@
+import { Test, TestingModule } from '@nestjs/testing';
+import { BadRequestException } from '@nestjs/common';
+import { RoastingService } from './roasting.service';
+import { PrismaService } from '../../prisma/prisma.service';
+
+describe('Flavor ERP — Green Coffee to Roasting Workflow', () => {
+  let service: RoastingService;
+
+  // In-memory simulated database state
+  let dbLots: any[] = [];
+  let dbJobs: any[] = [];
+  let dbJobLots: any[] = [];
+  let dbBatches: any[] = [];
+  let dbLedgers: any[] = [];
+
+  const mockOriginYirg = {
+    id: 'origin-yirg-01',
+    name: 'Yirgacheffe Grade 1 Washed',
+    region: 'Gedeo, Yirgacheffe',
+    code: 'YIRG-01',
+  };
+
+  const mockOriginSidama = {
+    id: 'origin-sidama-01',
+    name: 'Sidama Grade 2 Natural',
+    region: 'Sidama',
+    code: 'SID-02',
+  };
+
+  const mockWhGreen = {
+    id: 'wh-green-01',
+    name: 'Green Coffee Warehouse',
+    code: 'WH-GREEN',
+    type: 'GREEN_COFFEE',
+  };
+
+  const mockWhRoasted = {
+    id: 'wh-roasted-01',
+    name: 'Roasted Coffee Store',
+    code: 'WH-ROASTED',
+    type: 'ROASTED_COFFEE',
+  };
+
+  const mockPrisma: any = {
+    coffeeOrigin: {
+      findUnique: jest.fn((args: any) => {
+        if (args.where.id === mockOriginYirg.id) return Promise.resolve(mockOriginYirg);
+        if (args.where.id === mockOriginSidama.id) return Promise.resolve(mockOriginSidama);
+        return Promise.resolve(null);
+      }),
+    },
+    warehouse: {
+      findUnique: jest.fn((args: any) => {
+        if (args.where.id === mockWhRoasted.id) return Promise.resolve(mockWhRoasted);
+        if (args.where.id === mockWhGreen.id) return Promise.resolve(mockWhGreen);
+        return Promise.resolve(null);
+      }),
+      findFirst: jest.fn((args: any) => {
+        return Promise.resolve(mockWhRoasted);
+      }),
+      findMany: jest.fn().mockResolvedValue([mockWhGreen, mockWhRoasted]),
+    },
+    inventoryLot: {
+      count: jest.fn(() => Promise.resolve(dbLots.length)),
+      findMany: jest.fn((args: any) => {
+        let results = [...dbLots];
+        if (args?.where?.id?.in) {
+          results = results.filter((l) => args.where.id.in.includes(l.id));
+        }
+        if (args?.where?.originId) {
+          results = results.filter((l) => l.originId === args.where.originId);
+        }
+        if (args?.where?.type) {
+          results = results.filter((l) => l.type === args.where.type);
+        }
+        return Promise.resolve(results);
+      }),
+      findUnique: jest.fn((args: any) => {
+        const lot = dbLots.find((l) => l.id === args.where.id);
+        return Promise.resolve(lot ? { ...lot } : null);
+      }),
+      create: jest.fn((args: any) => {
+        const newLot = {
+          id: `lot-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`,
+          ...args.data,
+          coffee_origins: args.data.originId === mockOriginYirg.id ? mockOriginYirg : mockOriginSidama,
+          warehouses: args.data.warehouseId === mockWhRoasted.id ? mockWhRoasted : mockWhGreen,
+          receiving_records: null,
+        };
+        dbLots.push(newLot);
+        return Promise.resolve(newLot);
+      }),
+      update: jest.fn((args: any) => {
+        const idx = dbLots.findIndex((l) => l.id === args.where.id);
+        if (idx >= 0) {
+          if (args.data.availableWeightKg?.increment) {
+            dbLots[idx].availableWeightKg += args.data.availableWeightKg.increment;
+          }
+          if (args.data.availableWeightKg?.decrement) {
+            dbLots[idx].availableWeightKg -= args.data.availableWeightKg.decrement;
+          }
+          if (args.data.reservedWeightKg?.increment) {
+            dbLots[idx].reservedWeightKg += args.data.reservedWeightKg.increment;
+          }
+          if (args.data.reservedWeightKg?.decrement) {
+            dbLots[idx].reservedWeightKg -= args.data.reservedWeightKg.decrement;
+          }
+          return Promise.resolve(dbLots[idx]);
+        }
+        return Promise.resolve(null);
+      }),
+      updateMany: jest.fn((args: any) => {
+        const idx = dbLots.findIndex((l) => l.id === args.where.id);
+        if (idx === -1) return Promise.resolve({ count: 0 });
+
+        const lot = dbLots[idx];
+        if (args.where.availableWeightKg?.gte && lot.availableWeightKg < args.where.availableWeightKg.gte) {
+          return Promise.resolve({ count: 0 });
+        }
+        if (args.where.totalWeightKg?.gte && lot.totalWeightKg < args.where.totalWeightKg.gte) {
+          return Promise.resolve({ count: 0 });
+        }
+        if (args.where.reservedWeightKg?.gte && lot.reservedWeightKg < args.where.reservedWeightKg.gte) {
+          return Promise.resolve({ count: 0 });
+        }
+
+        // Apply decrements / increments
+        if (args.data.availableWeightKg?.decrement) lot.availableWeightKg -= args.data.availableWeightKg.decrement;
+        if (args.data.availableWeightKg?.increment) lot.availableWeightKg += args.data.availableWeightKg.increment;
+        if (args.data.reservedWeightKg?.increment) lot.reservedWeightKg += args.data.reservedWeightKg.increment;
+        if (args.data.reservedWeightKg?.decrement) lot.reservedWeightKg -= args.data.reservedWeightKg.decrement;
+        if (args.data.totalWeightKg?.decrement) lot.totalWeightKg -= args.data.totalWeightKg.decrement;
+
+        return Promise.resolve({ count: 1 });
+      }),
+    },
+    inventoryLedger: {
+      create: jest.fn((args: any) => {
+        const entry = { id: `ledger-${Date.now()}`, ...args.data, createdAt: new Date() };
+        dbLedgers.push(entry);
+        return Promise.resolve(entry);
+      }),
+    },
+    roastingJob: {
+      count: jest.fn(() => Promise.resolve(dbJobs.length)),
+      create: jest.fn((args: any) => {
+        const job = {
+          id: `job-${Date.now()}`,
+          ...args.data,
+          coffee_origins: mockOriginYirg,
+          machines: { id: 'm1', name: 'Giesen W30A', model: 'W30A' },
+          users: { id: 'u1', name: 'Abebe Roaster', email: 'roaster@coffeeerp.com' },
+          roasting_batches: [],
+          roasting_job_lots: [],
+        };
+        dbJobs.push(job);
+        return Promise.resolve(job);
+      }),
+      findUnique: jest.fn((args: any) => {
+        const job = dbJobs.find((j) => j.id === args.where.id);
+        if (!job) return Promise.resolve(null);
+        const jobLots = dbJobLots.filter((jl) => jl.roastingJobId === job.id);
+        const batches = dbBatches.filter((b) => b.roastingJobId === job.id);
+        return Promise.resolve({
+          ...job,
+          roasting_job_lots: jobLots,
+          roasting_batches: batches,
+        });
+      }),
+      update: jest.fn((args: any) => {
+        const idx = dbJobs.findIndex((j) => j.id === args.where.id);
+        if (idx >= 0) {
+          dbJobs[idx] = { ...dbJobs[idx], ...args.data };
+          return Promise.resolve(dbJobs[idx]);
+        }
+        return Promise.resolve(null);
+      }),
+      updateMany: jest.fn((args: any) => {
+        const idx = dbJobs.findIndex((j) => j.id === args.where.id);
+        if (idx >= 0) {
+          dbJobs[idx] = { ...dbJobs[idx], ...args.data };
+          return Promise.resolve({ count: 1 });
+        }
+        return Promise.resolve({ count: 0 });
+      }),
+    },
+    roastingJobLot: {
+      create: jest.fn((args: any) => {
+        const lot = dbLots.find((l) => l.id === args.data.inventoryLotId);
+        const jobLot = {
+          id: `jl-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`,
+          ...args.data,
+          inventory_lots: lot,
+        };
+        dbJobLots.push(jobLot);
+        return Promise.resolve(jobLot);
+      }),
+      findMany: jest.fn((args: any) => {
+        const matches = dbJobLots.filter((jl) => jl.roastingJobId === args.where.roastingJobId);
+        return Promise.resolve(matches);
+      }),
+      deleteMany: jest.fn((args: any) => {
+        dbJobLots = dbJobLots.filter((jl) => jl.roastingJobId !== args.where.roastingJobId);
+        return Promise.resolve({ count: 1 });
+      }),
+    },
+    roastingBatch: {
+      count: jest.fn(() => Promise.resolve(dbBatches.length)),
+      create: jest.fn((args: any) => {
+        const batch = {
+          id: `batch-${Date.now()}`,
+          ...args.data,
+          roasting_jobs: dbJobs.find((j) => j.id === args.data.roastingJobId),
+        };
+        dbBatches.push(batch);
+        return Promise.resolve(batch);
+      }),
+      findUnique: jest.fn((args: any) => {
+        const batch = dbBatches.find((b) => b.id === args.where.id);
+        if (!batch) return Promise.resolve(null);
+        const job = dbJobs.find((j) => j.id === batch.roastingJobId);
+        const jobLots = dbJobLots.filter((jl) => jl.roastingJobId === job?.id);
+        return Promise.resolve({
+          ...batch,
+          roasting_jobs: {
+            ...job,
+            roasting_job_lots: jobLots,
+            coffee_origins: mockOriginYirg,
+          },
+        });
+      }),
+      update: jest.fn((args: any) => {
+        const idx = dbBatches.findIndex((b) => b.id === args.where.id);
+        if (idx >= 0) {
+          dbBatches[idx] = { ...dbBatches[idx], ...args.data };
+          return Promise.resolve(dbBatches[idx]);
+        }
+        return Promise.resolve(null);
+      }),
+      updateMany: jest.fn((args: any) => {
+        const idx = dbBatches.findIndex((b) => b.id === args.where.id);
+        if (idx >= 0 && dbBatches[idx].status !== 'COMPLETED') {
+          dbBatches[idx] = { ...dbBatches[idx], ...args.data };
+          return Promise.resolve({ count: 1 });
+        }
+        return Promise.resolve({ count: 0 });
+      }),
+    },
+    roastYieldStandard: {
+      findUnique: jest.fn().mockResolvedValue({
+        roastLevel: 'MEDIUM',
+        expectedYieldPct: 84.5,
+        minYieldPct: 82.0,
+      }),
+    },
+    notification: {
+      create: jest.fn().mockResolvedValue({}),
+    },
+    user: {
+      findMany: jest.fn().mockResolvedValue([{ id: 'u-mgr' }]),
+    },
+    $transaction: jest.fn((callback: (tx: any) => any) => callback(mockPrisma)),
+  };
+
+  beforeEach(async () => {
+    dbLots = [];
+    dbJobs = [];
+    dbJobLots = [];
+    dbBatches = [];
+    dbLedgers = [];
+
+    const module: TestingModule = await Test.createTestingModule({
+      providers: [
+        RoastingService,
+        {
+          provide: PrismaService,
+          useValue: mockPrisma,
+        },
+      ],
+    }).compile();
+
+    service = module.get<RoastingService>(RoastingService);
+  });
+
+  describe('Scenario 1 — Complete Green Coffee to Roasting Lifecycle', () => {
+    it('should allocate accepted green lots, reserve stock, execute batch, deduct green, and produce roasted lot', async () => {
+      // 1. Seed two accepted green lots of Yirgacheffe origin
+      const greenLot1 = {
+        id: 'lot-green-yirg-01',
+        lotNo: 'LOT-2026-0001',
+        originId: mockOriginYirg.id,
+        warehouseId: mockWhGreen.id,
+        type: 'GREEN',
+        grade: 'GRADE_1',
+        totalWeightKg: 1000,
+        availableWeightKg: 1000,
+        reservedWeightKg: 0,
+        isActive: true,
+        coffee_origins: mockOriginYirg,
+        receiving_records: { id: 'grn-01', status: 'ACCEPTED', grnNo: 'GRN-2026-001' },
+      };
+
+      const greenLot2 = {
+        id: 'lot-green-yirg-02',
+        lotNo: 'LOT-2026-0002',
+        originId: mockOriginYirg.id,
+        warehouseId: mockWhGreen.id,
+        type: 'GREEN',
+        grade: 'GRADE_1',
+        totalWeightKg: 500,
+        availableWeightKg: 500,
+        reservedWeightKg: 0,
+        isActive: true,
+        coffee_origins: mockOriginYirg,
+        receiving_records: { id: 'grn-02', status: 'ACCEPTED', grnNo: 'GRN-2026-002' },
+      };
+
+      dbLots.push(greenLot1, greenLot2);
+
+      // 2. Create roasting job allocating 80 kg from lot 1 and 20 kg from lot 2 (total 100 kg)
+      const job = await service.create(
+        {
+          originId: mockOriginYirg.id,
+          roastLevel: 'MEDIUM',
+          targetWeightKg: 100,
+          machineId: 'm1',
+          notes: 'Single origin medium roast profile',
+          lots: [
+            { lotId: greenLot1.id, quantityKg: 80 },
+            { lotId: greenLot2.id, quantityKg: 20 },
+          ],
+        },
+        'roaster-user-01',
+      );
+
+      expect(job).toBeDefined();
+      expect(job!.status).toBe('SCHEDULED');
+
+      // VERIFY: Stock reservation
+      expect(greenLot1.availableWeightKg).toBe(920); // 1000 - 80
+      expect(greenLot1.reservedWeightKg).toBe(80);
+      expect(greenLot1.totalWeightKg).toBe(1000); // Physical stock intact before roast
+
+      expect(greenLot2.availableWeightKg).toBe(480); // 500 - 20
+      expect(greenLot2.reservedWeightKg).toBe(20);
+
+      // 3. Start Roasting Batch (100 kg green coffee into roaster)
+      const batch = await service.startBatch(job!.id, {
+        greenInputKg: 100,
+        roastLevel: 'MEDIUM',
+        temperature: 205,
+        durationMinutes: 14,
+      });
+
+      expect(batch.status).toBe('IN_PROGRESS');
+      expect(batch.greenInputKg).toBe(100);
+
+      // 4. Complete Roasting Batch with actual production measurements:
+      // Green Input = 100 kg, Actual Roasted Output = 84.2 kg
+      const completionResult = await service.completeBatch(batch.id, {
+        roastedOutputKg: 84.2,
+        warehouseId: mockWhRoasted.id,
+        durationMinutes: 14,
+        temperature: 218,
+        notes: 'First crack at 9:30, dropped at 13:45, optimal color',
+      });
+
+      expect(completionResult.success).toBe(true);
+
+      // VERIFY: Precise Roast Loss and Yield calculations
+      // Loss = 100 - 84.2 = 15.8 kg
+      // Yield = (84.2 / 100) * 100 = 84.2%
+      // Loss % = 15.8%
+      expect(completionResult.roastLossKg).toBe(15.8);
+      expect(completionResult.yieldPercent).toBe(84.2);
+      expect(completionResult.lossPercent).toBe(15.8);
+
+      // VERIFY: Green Coffee Inventory Consumption
+      // Lot 1: 80 kg consumed
+      expect(greenLot1.totalWeightKg).toBe(920); // 1000 - 80 physical consumption
+      expect(greenLot1.reservedWeightKg).toBe(0); // Reservation consumed
+      expect(greenLot1.availableWeightKg).toBe(920); // Invariant: available = total - reserved
+
+      // Lot 2: 20 kg consumed
+      expect(greenLot2.totalWeightKg).toBe(480); // 500 - 20
+      expect(greenLot2.reservedWeightKg).toBe(0);
+      expect(greenLot2.availableWeightKg).toBe(480);
+
+      // VERIFY: Inventory Ledger Entries for Green Coffee Consumption ('OUT')
+      const greenOutEntries = dbLedgers.filter((l) => l.type === 'OUT');
+      expect(greenOutEntries).toHaveLength(2);
+      expect(greenOutEntries[0].quantity).toBe(80);
+      expect(greenOutEntries[0].lotId).toBe(greenLot1.id);
+      expect(greenOutEntries[0].balanceAfter).toBe(920);
+      expect(greenOutEntries[1].quantity).toBe(20);
+      expect(greenOutEntries[1].lotId).toBe(greenLot2.id);
+      expect(greenOutEntries[1].balanceAfter).toBe(480);
+
+      // VERIFY: Roasted Coffee Output Lot Registered in Roasted Inventory ('ROASTED')
+      const roastedLot = dbLots.find((l) => l.type === 'ROASTED');
+      expect(roastedLot).toBeDefined();
+      expect(roastedLot.type).toBe('ROASTED');
+      expect(roastedLot.warehouseId).toBe(mockWhRoasted.id);
+      expect(roastedLot.originId).toBe(mockOriginYirg.id);
+      expect(roastedLot.roastLevel).toBe('MEDIUM');
+      expect(roastedLot.totalWeightKg).toBe(84.2);
+      expect(roastedLot.availableWeightKg).toBe(84.2);
+      expect(roastedLot.reservedWeightKg).toBe(0);
+      expect(roastedLot.notes).toContain('Yield: 84.2%');
+      expect(roastedLot.notes).toContain('Loss: 15.8 kg');
+
+      // VERIFY: Inventory Ledger Entry for Roasted Output Addition ('IN')
+      const roastedInEntry = dbLedgers.find((l) => l.type === 'IN');
+      expect(roastedInEntry).toBeDefined();
+      expect(roastedInEntry.quantity).toBe(84.2);
+      expect(roastedInEntry.lotId).toBe(roastedLot.id);
+      expect(roastedInEntry.balanceAfter).toBe(84.2);
+
+      // VERIFY: Roasting Batch & Job completion
+      const completedBatch = dbBatches.find((b) => b.id === batch.id);
+      expect(completedBatch.status).toBe('COMPLETED');
+      expect(completedBatch.outputLotId).toBe(roastedLot.id);
+
+      const completedJob = dbJobs.find((j) => j.id === job!.id);
+      expect(completedJob.status).toBe('COMPLETED');
+    });
+  });
+
+  describe('Scenario 2 — Prevent Mixing Coffee Origins', () => {
+    it('should REJECT job creation if lots from different origins are mixed', async () => {
+      const yirgLot = {
+        id: 'lot-yirg',
+        lotNo: 'LOT-YIRG',
+        originId: mockOriginYirg.id,
+        type: 'GREEN',
+        totalWeightKg: 500,
+        availableWeightKg: 500,
+        reservedWeightKg: 0,
+        isActive: true,
+        coffee_origins: mockOriginYirg,
+      };
+
+      const sidamaLot = {
+        id: 'lot-sidama',
+        lotNo: 'LOT-SIDAMA',
+        originId: mockOriginSidama.id,
+        type: 'GREEN',
+        totalWeightKg: 500,
+        availableWeightKg: 500,
+        reservedWeightKg: 0,
+        isActive: true,
+        coffee_origins: mockOriginSidama,
+      };
+
+      dbLots.push(yirgLot, sidamaLot);
+
+      await expect(
+        service.create(
+          {
+            originId: mockOriginYirg.id,
+            roastLevel: 'MEDIUM',
+            targetWeightKg: 100,
+            lots: [
+              { lotId: yirgLot.id, quantityKg: 50 },
+              { lotId: sidamaLot.id, quantityKg: 50 },
+            ],
+          },
+          'roaster-1',
+        ),
+      ).rejects.toThrow('One roasting batch must not mix different coffee origins');
+    });
+  });
+
+  describe('Scenario 3 — Prevent Allocation of Unaccepted / Quarantined Coffee', () => {
+    it('should REJECT allocation of lots still in HOLDING or QUARANTINED', async () => {
+      const holdingLot = {
+        id: 'lot-holding',
+        lotNo: 'LOT-HOLDING',
+        originId: mockOriginYirg.id,
+        type: 'GREEN',
+        totalWeightKg: 500,
+        availableWeightKg: 500,
+        reservedWeightKg: 0,
+        isActive: true,
+        coffee_origins: mockOriginYirg,
+        receiving_records: { id: 'grn-hold', status: 'HOLDING' }, // NOT ACCEPTED
+      };
+
+      dbLots.push(holdingLot);
+
+      await expect(
+        service.create(
+          {
+            originId: mockOriginYirg.id,
+            roastLevel: 'MEDIUM',
+            targetWeightKg: 100,
+            lots: [{ lotId: holdingLot.id, quantityKg: 100 }],
+          },
+          'roaster-1',
+        ),
+      ).rejects.toThrow('Cannot allocate lots that have not completed Storekeeper final acceptance');
+    });
+  });
+
+  describe('Scenario 4 — Prevent Allocation Beyond Available Stock', () => {
+    it('should REJECT allocation when requested quantity exceeds available weight', async () => {
+      const scarceLot = {
+        id: 'lot-scarce',
+        lotNo: 'LOT-SCARCE',
+        originId: mockOriginYirg.id,
+        type: 'GREEN',
+        totalWeightKg: 100,
+        availableWeightKg: 40, // Only 40 kg available (60 kg already reserved)
+        reservedWeightKg: 60,
+        isActive: true,
+        coffee_origins: mockOriginYirg,
+      };
+
+      dbLots.push(scarceLot);
+
+      await expect(
+        service.create(
+          {
+            originId: mockOriginYirg.id,
+            roastLevel: 'MEDIUM',
+            targetWeightKg: 80,
+            lots: [{ lotId: scarceLot.id, quantityKg: 80 }], // Demands 80 kg
+          },
+          'roaster-1',
+        ),
+      ).rejects.toThrow(BadRequestException);
+    });
+  });
+
+  describe('Scenario 5 — Prevent Invalid Roasted Output', () => {
+    it('should REJECT completion when roasted output exceeds green input weight', async () => {
+      const batch = {
+        id: 'batch-test',
+        batchNo: 'RB-TEST-001',
+        greenInputKg: 50,
+        roastLevel: 'MEDIUM',
+        status: 'IN_PROGRESS',
+        roastingJobId: 'job-1',
+        roasting_jobs: {
+          id: 'job-1',
+          originId: mockOriginYirg.id,
+          coffee_origins: mockOriginYirg,
+          roasting_job_lots: [],
+        },
+      };
+
+      dbBatches.push(batch);
+
+      // Attempt output of 60 kg from 50 kg green input
+      await expect(
+        service.completeBatch(batch.id, {
+          roastedOutputKg: 60,
+          warehouseId: mockWhRoasted.id,
+        }),
+      ).rejects.toThrow('cannot exceed green coffee input weight');
+    });
+  });
+
+  describe('Scenario 6 — Prevent Duplicate Batch Completion', () => {
+    it('should REJECT completion of an already completed batch', async () => {
+      const completedBatch = {
+        id: 'batch-completed',
+        batchNo: 'RB-COMPLETED-001',
+        greenInputKg: 50,
+        roastLevel: 'MEDIUM',
+        status: 'COMPLETED',
+        roastingJobId: 'job-1',
+        roasting_jobs: {
+          id: 'job-1',
+          originId: mockOriginYirg.id,
+          coffee_origins: mockOriginYirg,
+          roasting_job_lots: [],
+        },
+      };
+
+      dbBatches.push(completedBatch);
+
+      await expect(
+        service.completeBatch(completedBatch.id, {
+          roastedOutputKg: 42,
+          warehouseId: mockWhRoasted.id,
+        }),
+      ).rejects.toThrow('Batch already completed');
+    });
+  });
+
+  describe('Scenario 7 — Cancel Roasting Job Releases Reserved Green Coffee', () => {
+    it('should atomically release reservations when a job is cancelled', async () => {
+      const lot = {
+        id: 'lot-reserve-test',
+        lotNo: 'LOT-RES-01',
+        originId: mockOriginYirg.id,
+        type: 'GREEN',
+        totalWeightKg: 500,
+        availableWeightKg: 400,
+        reservedWeightKg: 100, // 100 kg currently reserved for job
+        isActive: true,
+        coffee_origins: mockOriginYirg,
+      };
+
+      const job = {
+        id: 'job-cancel-test',
+        jobNo: 'RJ-CANCEL-001',
+        originId: mockOriginYirg.id,
+        status: 'SCHEDULED',
+        coffee_origins: mockOriginYirg,
+        roasting_batches: [],
+      };
+
+      const jobLot = {
+        id: 'jl-cancel-01',
+        roastingJobId: job.id,
+        inventoryLotId: lot.id,
+        quantityKg: 100,
+      };
+
+      dbLots.push(lot);
+      dbJobs.push(job);
+      dbJobLots.push(jobLot);
+
+      const cancelResult = await service.cancelRoastingJob(job.id);
+      expect(cancelResult.success).toBe(true);
+
+      // VERIFY: Reservation released, available restored to 500 kg
+      expect(lot.reservedWeightKg).toBe(0);
+      expect(lot.availableWeightKg).toBe(500);
+      expect(cancelResult.job.status).toBe('CANCELLED');
+      const updatedJob = dbJobs.find((j) => j.id === job.id);
+      expect(updatedJob.status).toBe('CANCELLED');
+    });
+  });
+});

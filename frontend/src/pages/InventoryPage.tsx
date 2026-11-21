@@ -16,6 +16,7 @@ export default function InventoryPage() {
   const [loading, setLoad]    = useState(true);
   const [open, setOpen]       = useState(false);
   const [saving, setSave]     = useState(false);
+  const [typeFilter, setTypeFilter] = useState<'ALL' | 'GREEN' | 'ROASTED'>('ALL');
   const [form, setForm]       = useState({ lotNo:'', originId:'', warehouseId:'', type:'GREEN', totalWeightKg:0, pricePerKg:0, harvestYear:2025, grade:'GRADE_1', processingMethod:'WASHED', notes:'' });
 
   useEffect(()=>{ load(); },[]);
@@ -79,14 +80,40 @@ export default function InventoryPage() {
           </div>
         ))}
       </div>
+      <div style={{ display:'flex', gap:8, alignItems:'center', borderBottom:'1px solid var(--border-subtle)', paddingBottom:8 }}>
+        {[
+          { key:'ALL', label:`All Lots (${lots.length})` },
+          { key:'GREEN', label:`🌿 Green Coffee (${lots.filter(l=>l.type==='GREEN').length})` },
+          { key:'ROASTED', label:`☕ Roasted Coffee (${lots.filter(l=>l.type==='ROASTED').length})` },
+        ].map(b=>(
+          <button
+            key={b.key}
+            onClick={()=>setTypeFilter(b.key as any)}
+            style={{
+              padding:'6px 14px',
+              borderRadius:6,
+              border:typeFilter===b.key?'1px solid #6366f1':'1px solid var(--border-subtle)',
+              background:typeFilter===b.key?'rgba(99,102,241,0.15)':'transparent',
+              color:typeFilter===b.key?'#6366f1':'var(--text-muted)',
+              fontSize:12,
+              fontWeight:700,
+              cursor:'pointer',
+            }}
+          >
+            {b.label}
+          </button>
+        ))}
+      </div>
       <div className="card" style={{ padding:0, overflow:'hidden' }}>
         <div style={{ overflowX:'auto' }}>
           {loading ? <div style={{ padding:'3rem', textAlign:'center', color:'var(--text-muted)' }}>Loading...</div> : (
             <table style={{ width:'100%', borderCollapse:'collapse' }}>
-              <thead><tr>{['Lot No','Type','Origin','Warehouse','Grade','Method','Available (kg)','Total (kg)','Utilisation','Price/kg','Value (ETB)'].map(h=><th key={h} style={th}>{h}</th>)}</tr></thead>
+              <thead><tr>{['Lot No','Type','Origin','Warehouse','Grade / Roast','Available (kg)','Total (kg)','Utilisation','Price/kg','Traceability / Notes'].map(h=><th key={h} style={th}>{h}</th>)}</tr></thead>
               <tbody>
-                {lots.length===0 && <tr><td colSpan={11} style={{...td,textAlign:'center',padding:'3rem'}}>No lots yet. Click "+ New Lot" to add one.</td></tr>}
-                {lots.map((l:any)=>{
+                {lots.filter(l => typeFilter === 'ALL' || l.type === typeFilter).length===0 && (
+                  <tr><td colSpan={10} style={{...td,textAlign:'center',padding:'3rem'}}>No {typeFilter==='ALL'?'':typeFilter.toLowerCase()} lots found.</td></tr>
+                )}
+                {lots.filter(l => typeFilter === 'ALL' || l.type === typeFilter).map((l:any)=>{
                   const pct = l.totalWeightKg ? Math.round((l.availableWeightKg/l.totalWeightKg)*100) : 0;
                   return (
                     <tr key={l.id} onMouseEnter={e=>{(e.currentTarget as HTMLElement).style.background='rgba(255,255,255,0.03)'}} onMouseLeave={e=>{(e.currentTarget as HTMLElement).style.background='transparent'}}>
@@ -94,8 +121,13 @@ export default function InventoryPage() {
                       <td style={td}><span style={{ padding:'2px 8px', borderRadius:20, fontSize:10, fontWeight:700, background:l.type==='GREEN'?'rgba(16,185,129,.15)':'rgba(245,158,11,.15)', color:l.type==='GREEN'?'#10b981':'#f59e0b' }}>{l.type}</span></td>
                       <td style={td}>{l.origin?.name||'—'}</td>
                       <td style={td}>{l.warehouse?.name||'—'}</td>
-                      <td style={{...td,fontSize:'0.75rem'}}>{l.grade||'—'}</td>
-                      <td style={{...td,fontSize:'0.75rem'}}>{l.processingMethod||'—'}</td>
+                      <td style={{...td,fontSize:'0.75rem',fontWeight:700}}>
+                        {l.type === 'ROASTED' ? (
+                          <span style={{ color:'#f59e0b' }}>{l.roastLevel || 'MEDIUM'}</span>
+                        ) : (
+                          <span>{l.grade || 'GRADE_1'}</span>
+                        )}
+                      </td>
                       <td style={{...td,color:'#10b981',fontWeight:700}}>{(l.availableWeightKg||0).toLocaleString()}</td>
                       <td style={td}>{(l.totalWeightKg||0).toLocaleString()}</td>
                       <td style={td}>
@@ -107,7 +139,9 @@ export default function InventoryPage() {
                         </div>
                       </td>
                       <td style={{...td,color:'#f59e0b',fontWeight:600}}>{l.pricePerKg?`ETB ${l.pricePerKg?.toFixed(2)}`:'—'}</td>
-                      <td style={{...td,color:'#6366f1',fontWeight:700}}>{l.pricePerKg?`ETB ${((l.availableWeightKg||0)*(l.pricePerKg||0)).toLocaleString(undefined,{maximumFractionDigits:0})}`:'—'}</td>
+                      <td style={{...td,fontSize:'0.75rem',color:'var(--text-muted)',maxWidth:220,overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}}>
+                        {l.notes || '—'}
+                      </td>
                     </tr>
                   );
                 })}
