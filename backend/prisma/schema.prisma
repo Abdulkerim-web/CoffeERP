@@ -151,6 +151,7 @@ model CoffeeOrigin {
   quality_inspections   QualityInspection[]
   roasting_jobs         RoastingJob[]
   grinding_jobs         GrindingJob[]
+  packing_jobs          PackingJob[]
   reserve_stock_targets ReserveStockTarget[]
   receiving_records     ReceivingRecord[]
 
@@ -409,8 +410,16 @@ model InventoryLot {
   roasting_jobs                                                               RoastingJob[]
   roasting_job_lots                                                           RoastingJobLot[]
   roasting_batch_output                                                       RoastingBatch?         @relation("roasting_batch_output_lot")
+  productForm                                                                 String?
+  packageSizeId                                                               String?
+  packagingMaterialId                                                         String?
+  packageCount                                                                Int?
+  package_sizes                                                               PackageSize?           @relation(fields: [packageSizeId], references: [id])
+  packing_materials                                                           PackingMaterial?       @relation(fields: [packagingMaterialId], references: [id])
   grinding_output                                                             GrindingJob?           @relation("grinding_job_output_lot")
   grinding_job_lots                                                           GrindingJobLot[]
+  packing_output                                                              PackingJob?            @relation("packing_job_output_lot")
+  packing_job_lots                                                            PackingJobLot[]
 
   @@map("inventory_lots")
 }
@@ -622,6 +631,7 @@ model PackageSize {
   createdAt        DateTime        @default(now())
   order_line_items OrderLineItem[]
   packing_jobs     PackingJob[]
+  inventory_lots   InventoryLot[]
 
   @@map("package_sizes")
 }
@@ -629,12 +639,25 @@ model PackageSize {
 model PackingJob {
   id                      String                 @id @default(uuid())
   jobNo                   String                 @unique
-  roastingBatchId         String
+  roastingBatchId         String?
   orderId                 String?
   storekeeperById         String
   packageSizeId           String
   quantity                Int
   totalWeightKg           Float
+  productForm             String                 @default("WHOLE_BEAN")
+  originId                String?
+  roastLevel              RoastLevel?
+  materialId              String?
+  plannedQuantity         Int                    @default(0)
+  actualQuantity          Int?
+  damagedPackages         Int?                   @default(0)
+  actualCoffeeConsumedKg  Float?
+  actualPackagedWeightKg  Float?
+  coffeeLossKg            Float?
+  yieldPercent            Float?
+  lossPercent             Float?
+  outputLotId             String?                @unique
   status                  String                 @default("PENDING")
   startedAt               DateTime?
   completedAt             DateTime?
@@ -643,11 +666,30 @@ model PackingJob {
   updatedAt               DateTime               @updatedAt
   orders                  Order?                 @relation(fields: [orderId], references: [id])
   package_sizes           PackageSize            @relation(fields: [packageSizeId], references: [id])
-  roasting_batches        RoastingBatch          @relation(fields: [roastingBatchId], references: [id])
+  roasting_batches        RoastingBatch?         @relation(fields: [roastingBatchId], references: [id])
+  coffee_origins          CoffeeOrigin?          @relation(fields: [originId], references: [id])
+  packing_materials       PackingMaterial?       @relation("packing_job_material", fields: [materialId], references: [id])
+  output_lot              InventoryLot?          @relation("packing_job_output_lot", fields: [outputLotId], references: [id])
   users                   User                   @relation(fields: [storekeeperById], references: [id])
   packing_material_usages PackingMaterialUsage[]
+  packing_job_lots        PackingJobLot[]
 
   @@map("packing_jobs")
+}
+
+model PackingJobLot {
+  id             String       @id @default(uuid())
+  packingJobId   String
+  inventoryLotId String
+  allocatedKg    Float
+  consumedKg     Float?
+  sequence       Int          @default(1)
+  createdAt      DateTime     @default(now())
+  packing_jobs   PackingJob   @relation(fields: [packingJobId], references: [id], onDelete: Cascade)
+  inventory_lots InventoryLot @relation(fields: [inventoryLotId], references: [id])
+
+  @@unique([packingJobId, inventoryLotId])
+  @@map("packing_job_lots")
 }
 
 model PackingMaterialUsage {
@@ -673,6 +715,8 @@ model PackingMaterial {
   createdAt               DateTime               @default(now())
   updatedAt               DateTime               @updatedAt
   packing_material_usages PackingMaterialUsage[]
+  packing_jobs            PackingJob[]           @relation("packing_job_material")
+  inventory_lots          InventoryLot[]
 
   @@map("packing_materials")
 }

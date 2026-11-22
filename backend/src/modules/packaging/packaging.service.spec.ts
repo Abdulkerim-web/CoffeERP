@@ -2,39 +2,64 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { PackagingService } from './packaging.service';
 import { PrismaService } from '../../prisma/prisma.service';
+import { RoastLevel } from '@prisma/client';
 
-describe('PackagingService - Inventory Integration', () => {
+describe('PackagingService - Production Loop', () => {
   let service: PackagingService;
   let prisma: PrismaService;
 
   const mockPrismaService = {
     packingJob: {
+      count: jest.fn(),
+      aggregate: jest.fn(),
+      findMany: jest.fn(),
       findUnique: jest.fn(),
+      create: jest.fn(),
       update: jest.fn(),
       updateMany: jest.fn(),
-      count: jest.fn(),
+    },
+    packingJobLot: {
+      create: jest.fn(),
+      update: jest.fn(),
+    },
+    packingMaterial: {
       findMany: jest.fn(),
+      findUnique: jest.fn(),
+      update: jest.fn(),
+    },
+    packingMaterialUsage: {
+      create: jest.fn(),
+    },
+    packageSize: {
+      findMany: jest.fn(),
+      findUnique: jest.fn(),
     },
     inventoryLot: {
+      findMany: jest.fn(),
+      findUnique: jest.fn(),
       count: jest.fn(),
       create: jest.fn(),
       update: jest.fn(),
       updateMany: jest.fn(),
-      findUnique: jest.fn(),
+      aggregate: jest.fn(),
     },
     inventoryLedger: {
       create: jest.fn(),
     },
-    user: {
-      findMany: jest.fn(),
+    coffeeOrigin: {
+      findUnique: jest.fn(),
     },
-    notification: {
-      create: jest.fn(),
+    warehouse: {
+      findFirst: jest.fn(),
+    },
+    user: {
+      findFirst: jest.fn(),
     },
     $transaction: jest.fn(),
   };
 
   beforeEach(async () => {
+    jest.clearAllMocks();
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         PackagingService,
@@ -49,506 +74,354 @@ describe('PackagingService - Inventory Integration', () => {
     prisma = module.get<PrismaService>(PrismaService);
   });
 
-  afterEach(() => {
-    jest.clearAllMocks();
+  describe('getStats()', () => {
+    it('should aggregate completed jobs, produced bags, materials, and finished goods stock', async () => {
+      mockPrismaService.packingJob.count
+        .mockResolvedValueOnce(15) // total
+        .mockResolvedValueOnce(3)  // pending/scheduled
+        .mockResolvedValueOnce(2)  // in_progress
+        .mockResolvedValueOnce(9)  // completed
+        .mockResolvedValueOnce(1); // cancelled
+
+      mockPrismaService.packingJob.aggregate
+        .mockResolvedValueOnce({
+          _sum: {
+            actualPackagedWeightKg: 450,
+            actualCoffeeConsumedKg: 456,
+            actualQuantity: 450,
+            damagedPackages: 6,
+            coffeeLossKg: 6,
+          },
+          _avg: { yieldPercent: 98.7, lossPercent: 1.3 },
+        })
+        .mockResolvedValueOnce({ _sum: { actualQuantity: 300, actualPackagedWeightKg: 300 } }) // whole bean
+        .mockResolvedValueOnce({ _sum: { actualQuantity: 150, actualPackagedWeightKg: 150 } }); // ground
+
+      mockPrismaService.packingMaterial.findMany.mockResolvedValueOnce([
+        { id: 'm1', name: 'Transparent plastic packaging', unit: 'bags', stockQty: 4000, reorderLevel: 500, unitCost: 15, isActive: true },
+      ]);
+
+      mockPrismaService.inventoryLot.aggregate.mockResolvedValueOnce({
+        _sum: { availableWeightKg: 400, totalWeightKg: 450, packageCount: 400 },
+        _count: { id: 8 },
+      });
+
+      const stats = await service.getStats();
+
+      expect(stats.totalJobs).toBe(15);
+      expect(stats.completedJobs).toBe(9);
+      expect(stats.totalPackagesProduced).toBe(450);
+      expect(stats.wholeBeanPackagesProduced).toBe(300);
+      expect(stats.groundPackagesProduced).toBe(150);
+      expect(stats.totalCoffeePackagedKg).toBe(450);
+      expect(stats.totalCoffeeLossKg).toBe(6);
+      expect(stats.finishedGoodsStock.availableKg).toBe(400);
+    });
   });
 
-  describe('complete() - Finished Goods Creation', () => {
-    it('should REJECT completion when job not found', async () => {
-      // Arrange
-      mockPrismaService.packingJob.findUnique.mockResolvedValue(null);
+  describe('getEligibleBulkLots()', () => {
+    it('should query ROASTED lots when productForm is WHOLE_BEAN', async () => {
+      mockPrismaService.inventoryLot.findMany.mockResolvedValueOnce([
+        { id: 'lot-r1', lotNo: 'LOT-R1', type: 'ROASTED', availableWeightKg: 50 },
+      ]);
 
-      // Act & Assert
-      await expect(
-        service.complete('job1', { warehouseId: 'wh1' })
-      ).rejects.toThrow(NotFoundException);
+      const lots = await service.getEligibleBulkLots('WHOLE_BEAN', 'origin-1', RoastLevel.MEDIUM);
+
+      expect(mockPrismaService.inventoryLot.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            type: 'ROASTED',
+            isActive: true,
+            availableWeightKg: { gt: 0 },
+            originId: 'origin-1',
+            roastLevel: RoastLevel.MEDIUM,
+          }),
+        }),
+      );
+      expect(lots).toHaveLength(1);
     });
 
-    it('should REJECT completion when already completed', async () => {
-      // Arrange
-      mockPrismaService.packingJob.findUnique.mockResolvedValue({
-        id: 'job1',
-        jobNo: 'PKJ-2026-001',
-        totalWeightKg: 50,
-        status: 'COMPLETED', // ALREADY DONE
-        roasting_batches: {
-          output_lot: { id: 'lot1', lotNo: 'LOT-001' },
-        },
-        package_sizes: { name: '250g Bag', weightKg: 0.25 },
+    it('should query GROUND lots when productForm is GROUND', async () => {
+      mockPrismaService.inventoryLot.findMany.mockResolvedValueOnce([
+        { id: 'lot-g1', lotNo: 'GRD-01', type: 'GROUND', availableWeightKg: 30 },
+      ]);
+
+      const lots = await service.getEligibleBulkLots('GROUND', 'origin-1', RoastLevel.MEDIUM);
+
+      expect(mockPrismaService.inventoryLot.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            type: 'GROUND',
+            isActive: true,
+          }),
+        }),
+      );
+      expect(lots).toHaveLength(1);
+    });
+  });
+
+  describe('create() - Strict Business Rules & Stock Reservation', () => {
+    const validDto = {
+      productForm: 'WHOLE_BEAN' as const,
+      originId: 'origin-yirg',
+      roastLevel: RoastLevel.MEDIUM,
+      packageSizeId: 'size-1kg',
+      materialId: 'mat-standard',
+      plannedQuantity: 50,
+      lots: [
+        { lotId: 'lot-r1', quantityKg: 30 },
+        { lotId: 'lot-r2', quantityKg: 20 },
+      ],
+    };
+
+    it('should reject plannedQuantity <= 0', async () => {
+      await expect(service.create({ ...validDto, plannedQuantity: 0 })).rejects.toThrow(BadRequestException);
+    });
+
+    it('should reject non-existent package size', async () => {
+      mockPrismaService.packageSize.findUnique.mockResolvedValueOnce(null);
+      await expect(service.create(validDto)).rejects.toThrow(/Package size ID/i);
+    });
+
+    it('should reject when packaging material stock is insufficient', async () => {
+      mockPrismaService.packageSize.findUnique.mockResolvedValueOnce({ id: 'size-1kg', name: '1kg', weightKg: 1.0 });
+      mockPrismaService.packingMaterial.findUnique.mockResolvedValueOnce({
+        id: 'mat-standard',
+        name: 'Standard packaging',
+        unit: 'bags',
+        stockQty: 30, // requires 50
       });
 
-      // Act & Assert
-      await expect(
-        service.complete('job1', { warehouseId: 'wh1' })
-      ).rejects.toThrow('already completed');
+      await expect(service.create(validDto)).rejects.toThrow(/Insufficient packaging material in stock/i);
     });
 
-    it('should REJECT when roasting batch has no output lot', async () => {
-      // Arrange: Packing job but roasting not completed
-      mockPrismaService.packingJob.findUnique.mockResolvedValue({
-        id: 'job1',
-        jobNo: 'PKJ-2026-001',
-        totalWeightKg: 50,
-        status: 'IN_PROGRESS',
-        roasting_batches: {
-          output_lot: null, // NO OUTPUT LOT YET
-        },
-        package_sizes: { name: '250g Bag', weightKg: 0.25 },
-      });
+    it('should reject when productForm WHOLE_BEAN attempts to consume GROUND coffee', async () => {
+      mockPrismaService.packageSize.findUnique.mockResolvedValueOnce({ id: 'size-1kg', name: '1kg', weightKg: 1.0 });
+      mockPrismaService.packingMaterial.findUnique.mockResolvedValueOnce({ id: 'mat-standard', name: 'Standard', stockQty: 500, unit: 'bags' });
+      mockPrismaService.coffeeOrigin.findUnique.mockResolvedValueOnce({ id: 'origin-yirg', name: 'Yirgacheffe' });
 
-      // Act & Assert
-      await expect(
-        service.complete('job1', { warehouseId: 'wh1' })
-      ).rejects.toThrow('No output lot found');
+      mockPrismaService.inventoryLot.findMany.mockResolvedValueOnce([
+        { id: 'lot-r1', lotNo: 'LOT-G1', type: 'GROUND', isActive: true, originId: 'origin-yirg', roastLevel: RoastLevel.MEDIUM, availableWeightKg: 30, coffee_origins: { name: 'Yirgacheffe' } },
+        { id: 'lot-r2', lotNo: 'LOT-R2', type: 'ROASTED', isActive: true, originId: 'origin-yirg', roastLevel: RoastLevel.MEDIUM, availableWeightKg: 20, coffee_origins: { name: 'Yirgacheffe' } },
+      ]);
+
+      await expect(service.create(validDto)).rejects.toThrow(/Product form mismatch/i);
     });
 
-    it('should deduct roasted inventory and create finished goods lot', async () => {
-      // Arrange: Normal packaging scenario
-      const mockJob = {
-        id: 'job1',
-        jobNo: 'PKJ-2026-001',
-        totalWeightKg: 50, // 50kg total (200 bags × 0.25kg)
-        quantity: 200,
-        status: 'IN_PROGRESS',
-        roasting_batches: {
-          output_lot: {
-            id: 'roasted-lot-1',
-            lotNo: 'LOT-2026-0100', // ROASTED lot
-            totalWeightKg: 100,       // Physical inventory
-            availableWeightKg: 100,    // All available
-            reservedWeightKg: 0,       // Not reserved
-            originId: 'origin1',
-            roastLevel: 'MEDIUM',
-            grade: 'PREMIUM',
-            coffee_origins: { name: 'Ethiopian' },
-          },
-        },
-        package_sizes: {
-          id: 'pkg1',
-          name: '250g Bag',
-          weightKg: 0.25,
-        },
-      };
+    it('should reject mixing different coffee origins (Single-Origin Rule)', async () => {
+      mockPrismaService.packageSize.findUnique.mockResolvedValueOnce({ id: 'size-1kg', name: '1kg', weightKg: 1.0 });
+      mockPrismaService.packingMaterial.findUnique.mockResolvedValueOnce({ id: 'mat-standard', name: 'Standard', stockQty: 500, unit: 'bags' });
+      mockPrismaService.coffeeOrigin.findUnique.mockResolvedValueOnce({ id: 'origin-yirg', name: 'Yirgacheffe' });
 
-      mockPrismaService.packingJob.findUnique.mockResolvedValue(mockJob);
-      mockPrismaService.inventoryLot.count.mockResolvedValue(200);
+      mockPrismaService.inventoryLot.findMany.mockResolvedValueOnce([
+        { id: 'lot-r1', lotNo: 'LOT-R1', type: 'ROASTED', isActive: true, originId: 'origin-yirg', roastLevel: RoastLevel.MEDIUM, availableWeightKg: 30, coffee_origins: { name: 'Yirgacheffe' } },
+        { id: 'lot-r2', lotNo: 'LOT-R2', type: 'ROASTED', isActive: true, originId: 'origin-sidama', roastLevel: RoastLevel.MEDIUM, availableWeightKg: 20, coffee_origins: { name: 'Sidama' } },
+      ]);
 
-      let roastedLotUpdated = false;
-      let finishedGoodsCreated = false;
-      let ledgerEntriesCreated = 0;
+      await expect(service.create(validDto)).rejects.toThrow(/Origin mismatch: Packaging jobs cannot mix different coffee origins/i);
+    });
 
-      const mockTransaction = jest.fn((callback) => {
-        return callback({
-          inventoryLot: {
-            updateMany: jest.fn((params) => {
-              // PHASE 3: Verify conditional atomic update parameters
-              if (params.where?.id && params.where?.totalWeightKg?.gte && params.where?.availableWeightKg?.gte) {
-                roastedLotUpdated = true;
-              }
-              return Promise.resolve({ count: 1 });  // Success
-            }),
-            findUnique: jest.fn((params) => {
-              if (params.select?.totalWeightKg) {
-                // After consuming 50kg: assumed 50kg remaining
-                return Promise.resolve({ totalWeightKg: 50 });
-              }
-              return Promise.resolve({});
-            }),
-            count: jest.fn().mockResolvedValue(200),
-            create: jest.fn((data) => {
-              finishedGoodsCreated = true;
-              expect(data.data.type).toBe('PACKED');
-              expect(data.data.totalWeightKg).toBe(50);
-              expect(data.data.roastLevel).toBe('MEDIUM'); // Preserved
-              expect(data.data.grade).toBe('PREMIUM'); // Preserved
-              return Promise.resolve({
-                id: 'finished-lot-1',
-                lotNo: 'LOT-2026-0201',
-              });
-            }),
-          },
-          inventoryLedger: {
-            create: jest.fn(() => {
-              ledgerEntriesCreated++;
-              return Promise.resolve({});
-            }),
-          },
+    it('should reject mixing different roast levels (Same-Roast-Level Rule)', async () => {
+      mockPrismaService.packageSize.findUnique.mockResolvedValueOnce({ id: 'size-1kg', name: '1kg', weightKg: 1.0 });
+      mockPrismaService.packingMaterial.findUnique.mockResolvedValueOnce({ id: 'mat-standard', name: 'Standard', stockQty: 500, unit: 'bags' });
+      mockPrismaService.coffeeOrigin.findUnique.mockResolvedValueOnce({ id: 'origin-yirg', name: 'Yirgacheffe' });
+
+      mockPrismaService.inventoryLot.findMany.mockResolvedValueOnce([
+        { id: 'lot-r1', lotNo: 'LOT-R1', type: 'ROASTED', isActive: true, originId: 'origin-yirg', roastLevel: RoastLevel.MEDIUM, availableWeightKg: 30, coffee_origins: { name: 'Yirgacheffe' } },
+        { id: 'lot-r2', lotNo: 'LOT-R2', type: 'ROASTED', isActive: true, originId: 'origin-yirg', roastLevel: RoastLevel.DARK, availableWeightKg: 20, coffee_origins: { name: 'Yirgacheffe' } },
+      ]);
+
+      await expect(service.create(validDto)).rejects.toThrow(/Roast level mismatch: Packaging jobs cannot mix different roast levels/i);
+    });
+
+    it('should reject allocation exceeding available stock in a lot', async () => {
+      mockPrismaService.packageSize.findUnique.mockResolvedValueOnce({ id: 'size-1kg', name: '1kg', weightKg: 1.0 });
+      mockPrismaService.packingMaterial.findUnique.mockResolvedValueOnce({ id: 'mat-standard', name: 'Standard', stockQty: 500, unit: 'bags' });
+      mockPrismaService.coffeeOrigin.findUnique.mockResolvedValueOnce({ id: 'origin-yirg', name: 'Yirgacheffe' });
+
+      mockPrismaService.inventoryLot.findMany.mockResolvedValueOnce([
+        { id: 'lot-r1', lotNo: 'LOT-R1', type: 'ROASTED', isActive: true, originId: 'origin-yirg', roastLevel: RoastLevel.MEDIUM, availableWeightKg: 10, coffee_origins: { name: 'Yirgacheffe' } }, // requires 30
+        { id: 'lot-r2', lotNo: 'LOT-R2', type: 'ROASTED', isActive: true, originId: 'origin-yirg', roastLevel: RoastLevel.MEDIUM, availableWeightKg: 20, coffee_origins: { name: 'Yirgacheffe' } },
+      ]);
+
+      await expect(service.create(validDto)).rejects.toThrow(/exceeds available stock/i);
+    });
+
+    it('should atomically reserve bulk coffee stock and create packaging job', async () => {
+      mockPrismaService.packageSize.findUnique.mockResolvedValueOnce({ id: 'size-1kg', name: '1kg', weightKg: 1.0 });
+      mockPrismaService.packingMaterial.findUnique.mockResolvedValueOnce({ id: 'mat-standard', name: 'Standard', stockQty: 500, unit: 'bags' });
+      mockPrismaService.coffeeOrigin.findUnique.mockResolvedValueOnce({ id: 'origin-yirg', name: 'Yirgacheffe' });
+
+      mockPrismaService.inventoryLot.findMany.mockResolvedValueOnce([
+        { id: 'lot-r1', lotNo: 'LOT-R1', type: 'ROASTED', isActive: true, originId: 'origin-yirg', roastLevel: RoastLevel.MEDIUM, availableWeightKg: 30, coffee_origins: { name: 'Yirgacheffe' } },
+        { id: 'lot-r2', lotNo: 'LOT-R2', type: 'ROASTED', isActive: true, originId: 'origin-yirg', roastLevel: RoastLevel.MEDIUM, availableWeightKg: 20, coffee_origins: { name: 'Yirgacheffe' } },
+      ]);
+
+      mockPrismaService.$transaction.mockImplementation(async (callback) => {
+        const tx = {
+          inventoryLot: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
           packingJob: {
-            updateMany: jest.fn(() => Promise.resolve({ count: 1 })),
-            findUnique: jest.fn(() => Promise.resolve({ ...mockJob, status: 'COMPLETED' })),
+            count: jest.fn().mockResolvedValue(10),
+            findFirst: jest.fn().mockResolvedValue({ jobNo: 'PKJ-2026-0010' }),
+            findUnique: jest.fn().mockResolvedValue(null),
+            create: jest.fn().mockResolvedValue({
+              id: 'job-p1',
+              jobNo: 'PKJ-2026-0011',
+              status: 'SCHEDULED',
+              productForm: 'WHOLE_BEAN',
+              totalWeightKg: 50,
+            }),
           },
-          user: {
-            findMany: jest.fn(() => Promise.resolve([])),
-          },
-          notification: {
-            create: jest.fn(),
-          },
-        });
+          packingJobLot: { create: jest.fn().mockResolvedValue({ id: 'pjl-1' }) },
+        };
+        return callback(tx);
       });
 
-      mockPrismaService.$transaction.mockImplementation(mockTransaction);
+      const res = await service.create(validDto, 'user-sk-1');
 
-      // Act
-      const result = await service.complete('job1', {
-        warehouseId: 'wh1',
-        notes: 'Premium packaging',
-      });
+      expect(res.id).toBe('job-p1');
+      expect(res.jobNo).toBe('PKJ-2026-0011');
+      expect(res.status).toBe('SCHEDULED');
+    });
+  });
 
-      // Assert
-      expect(roastedLotUpdated).toBe(true);
-      expect(finishedGoodsCreated).toBe(true);
-      expect(ledgerEntriesCreated).toBe(2); // 1 OUT (roasted), 1 IN (finished goods)
-      expect(result.finishedGoodsLot.lotNo).toBe('LOT-2026-0201');
-      expect(result.finishedGoodsLot.type).toBe('PACKED');
-      expect(result.finishedGoodsLot.packageType).toBe('250g Bag');
-      expect(result.finishedGoodsLot.units).toBe(200);
+  describe('startJob()', () => {
+    it('should reject non-existent job', async () => {
+      mockPrismaService.packingJob.findUnique.mockResolvedValueOnce(null);
+      await expect(service.startJob('job-unknown')).rejects.toThrow(NotFoundException);
     });
 
-    it('should preserve roast level and grade in finished goods', async () => {
-      // Arrange
-      const mockJob = {
-        id: 'job1',
-        jobNo: 'PKJ-2026-001',
-        totalWeightKg: 25,
-        quantity: 50,
-        status: 'IN_PROGRESS',
-        roasting_batches: {
-          output_lot: {
-            id: 'roasted-lot-1',
-            lotNo: 'LOT-2026-0100',
-            totalWeightKg: 100,
-            availableWeightKg: 100,
-            reservedWeightKg: 0,
-            originId: 'origin1',
-            roastLevel: 'DARK', // DARK roast
-            grade: 'SPECIALTY', // SPECIALTY grade
-            coffee_origins: { name: 'Colombian' },
-          },
-        },
-        package_sizes: {
-          name: '500g Bag',
-          weightKg: 0.5,
-        },
-      };
+    it('should transition job to IN_PROGRESS', async () => {
+      mockPrismaService.packingJob.findUnique.mockResolvedValueOnce({ id: 'j1', status: 'SCHEDULED' });
+      mockPrismaService.packingJob.update.mockResolvedValueOnce({ id: 'j1', status: 'IN_PROGRESS' });
 
-      mockPrismaService.packingJob.findUnique.mockResolvedValue(mockJob);
-      mockPrismaService.inventoryLot.count.mockResolvedValue(100);
-
-      let capturedFinishedGoodsData: any;
-
-      const mockTransaction = jest.fn((callback) => {
-        return callback({
-          inventoryLot: {
-            update: jest.fn(() => Promise.resolve({})),
-            updateMany: jest.fn(() => Promise.resolve({ count: 1 })),
-            findUnique: jest.fn((params) => {
-              if (params.select?.totalWeightKg) {
-                return Promise.resolve({ totalWeightKg: 75 });  // Remaining after 25kg consumption
-              }
-              return Promise.resolve({});
-            }),
-            count: jest.fn().mockResolvedValue(100),
-            create: jest.fn((data) => {
-              capturedFinishedGoodsData = data.data;
-              return Promise.resolve({
-                id: 'finished-lot-1',
-                lotNo: 'LOT-2026-0101',
-              });
-            }),
-          },
-          inventoryLedger: {
-            create: jest.fn(() => Promise.resolve({})),
-          },
-          packingJob: {
-            update: jest.fn(() => Promise.resolve({ ...mockJob })),
-            updateMany: jest.fn(() => Promise.resolve({ count: 1 })),
-            findUnique: jest.fn(() => Promise.resolve({ ...mockJob, status: 'COMPLETED' })),
-          },
-          user: {
-            findMany: jest.fn(() => Promise.resolve([])),
-          },
-          notification: {
-            create: jest.fn(),
-          },
-        });
-      });
-
-      mockPrismaService.$transaction.mockImplementation(mockTransaction);
-
-      // Act
-      await service.complete('job1', { warehouseId: 'wh1' });
-
-      // Assert
-      expect(capturedFinishedGoodsData.roastLevel).toBe('DARK'); // Preserved
-      expect(capturedFinishedGoodsData.grade).toBe('SPECIALTY'); // Preserved
-      expect(capturedFinishedGoodsData.type).toBe('PACKED');
-      expect(capturedFinishedGoodsData.notes).toContain('PKJ-2026-001');
-      expect(capturedFinishedGoodsData.notes).toContain('500g Bag');
+      const res = await service.startJob('j1', 'Burrs clean');
+      expect(res.status).toBe('IN_PROGRESS');
     });
+  });
 
-    it('should REJECT when insufficient roasted coffee available', async () => {
-      // Arrange
-      const mockJob = {
-        id: 'job1',
-        jobNo: 'PKJ-2026-001',
-        totalWeightKg: 100, // Need 100kg
-        quantity: 200,
-        status: 'IN_PROGRESS',
-        roasting_batches: {
-          output_lot: {
-            id: 'roasted-lot-1',
-            lotNo: 'LOT-2026-0100',
-            totalWeightKg: 150,        // 150kg physical
-            availableWeightKg: 50,     // ONLY 50kg available (100kg reserved elsewhere)
-            reservedWeightKg: 100,
-            originId: 'origin1',
-            roastLevel: 'MEDIUM',
-            grade: 'PREMIUM',
-            coffee_origins: { name: 'Ethiopian' },
+  describe('complete() - Physical Mass Guard, Material Deduction & Finished Goods Creation', () => {
+    const jobData = {
+      id: 'job-1',
+      jobNo: 'PKJ-2026-0001',
+      productForm: 'WHOLE_BEAN',
+      originId: 'origin-yirg',
+      roastLevel: RoastLevel.MEDIUM,
+      packageSizeId: 'size-1kg',
+      materialId: 'mat-standard',
+      totalWeightKg: 50,
+      status: 'IN_PROGRESS',
+      package_sizes: { id: 'size-1kg', name: '1kg', weightKg: 1.0 },
+      packing_materials: { id: 'mat-standard', name: 'Standard', stockQty: 500, unit: 'bags' },
+      packing_job_lots: [
+        {
+          id: 'pjl-1',
+          allocatedKg: 50,
+          inventory_lots: {
+            id: 'lot-r1',
+            lotNo: 'LOT-R1',
+            totalWeightKg: 50,
+            reservedWeightKg: 50,
+            coffee_origins: { name: 'Yirgacheffe' },
           },
         },
-        package_sizes: {
-          name: '500g Bag',
-          weightKg: 0.5,
-        },
-      };
+      ],
+    };
 
-      mockPrismaService.packingJob.findUnique.mockResolvedValue(mockJob);
-
-      const mockTransaction = jest.fn((callback) => {
-        return callback({
-          inventoryLot: {
-            updateMany: jest.fn(() => Promise.resolve({ count: 0 })), // Atomic update fails
-            findUnique: jest.fn((params) => {
-              if (params.select?.totalWeightKg || params.select?.lotNo) {
-                // Return current lot details for error message
-                return Promise.resolve({ 
-                  lotNo: 'LOT-2026-0100',
-                  totalWeightKg: 150,
-                  availableWeightKg: 50 
-                });
-              }
-              return Promise.resolve({});
-            }),
-            count: jest.fn(),
-            create: jest.fn(),
-          },
-          inventoryLedger: {
-            create: jest.fn(() => Promise.resolve({})),
-          },
-          packingJob: {
-            updateMany: jest.fn(() => Promise.resolve({ count: 1 })),
-            findUnique: jest.fn(() => Promise.resolve(mockJob)),
-          },
-          user: {
-            findMany: jest.fn(() => Promise.resolve([])),
-          },
-          notification: {
-            create: jest.fn(),
-          },
-        });
-      });
-
-      mockPrismaService.$transaction.mockImplementation(mockTransaction);
-
-      // Act & Assert - Should fail on insufficient available, not total
-      await expect(
-        service.complete('job1', { warehouseId: 'wh1' })
-      ).rejects.toThrow('Insufficient roasted coffee');
+    it('should reject when packaged output weight exceeds bulk coffee consumed (physical mass guard)', async () => {
+      mockPrismaService.packingJob.findUnique.mockResolvedValueOnce(jobData);
 
       await expect(
-        service.complete('job1', { warehouseId: 'wh1' })
-      ).rejects.toThrow('Available: 50');
+        service.complete('job-1', {
+          actualQuantity: 52, // 52 bags * 1kg = 52 kg > 50 kg consumed
+          actualCoffeeConsumedKg: 50,
+        }),
+      ).rejects.toThrow(/cannot exceed bulk coffee consumed weight/i);
     });
 
-    it('should track package details in finished goods lot', async () => {
-      // Arrange
-      const mockJob = {
-        id: 'job1',
-        jobNo: 'PKJ-2026-001',
-        totalWeightKg: 120, // 1kg bags × 120 units
-        quantity: 120,
-        status: 'IN_PROGRESS',
-        roasting_batches: {
-          output_lot: {
-            id: 'roasted-lot-1',
-            lotNo: 'LOT-2026-0100',
-            totalWeightKg: 200,
-            availableWeightKg: 200,
-            reservedWeightKg: 0,
-            originId: 'origin1',
-            roastLevel: 'MEDIUM',
-            grade: 'PREMIUM',
-            coffee_origins: { name: 'Ethiopian' },
-          },
-        },
-        package_sizes: {
-          id: 'pkg1',
-          name: '1kg Bag',
-          weightKg: 1.0,
-        },
-      };
+    it('should complete packaging run, deduct packaging material, deduct bulk coffee, and create finished goods lot', async () => {
+      mockPrismaService.packingJob.findUnique.mockResolvedValueOnce(jobData);
+      mockPrismaService.warehouse.findFirst.mockResolvedValueOnce({ id: 'wh-finished', code: 'WH-FINISHED' });
 
-      mockPrismaService.packingJob.findUnique.mockResolvedValue(mockJob);
-      mockPrismaService.inventoryLot.count.mockResolvedValue(150);
-
-      let ledgerNotes: string[] = [];
-      let finishedGoodsNotes = '';
-
-      const mockTransaction = jest.fn((callback) => {
-        return callback({
-          inventoryLot: {
-            update: jest.fn(() => Promise.resolve({})),
-            updateMany: jest.fn(() => Promise.resolve({ count: 1 })),
-            findUnique: jest.fn((params) => {
-              if (params.select?.totalWeightKg) {
-                return Promise.resolve({ totalWeightKg: 80 });  // 200 - 120
-              }
-              return Promise.resolve({});
-            }),
-            count: jest.fn().mockResolvedValue(150),
-            create: jest.fn((data) => {
-              finishedGoodsNotes = data.data.notes;
-              return Promise.resolve({
-                id: 'finished-lot-1',
-                lotNo: 'LOT-2026-0151',
-              });
-            }),
-          },
-          inventoryLedger: {
-            create: jest.fn((data) => {
-              ledgerNotes.push(data.data.notes);
-              return Promise.resolve({});
-            }),
-          },
+      mockPrismaService.$transaction.mockImplementation(async (callback) => {
+        const tx = {
           packingJob: {
-            update: jest.fn(() => Promise.resolve({ ...mockJob })),
-            updateMany: jest.fn(() => Promise.resolve({ count: 1 })),
-            findUnique: jest.fn(() => Promise.resolve({ ...mockJob, status: 'COMPLETED' })),
+            updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+            update: jest.fn().mockResolvedValue({ id: 'job-1' }),
           },
-          user: {
-            findMany: jest.fn(() => Promise.resolve([])),
+          packingMaterial: { update: jest.fn().mockResolvedValue({ id: 'mat-standard' }) },
+          packingMaterialUsage: { create: jest.fn().mockResolvedValue({ id: 'pmu-1' }) },
+          inventoryLot: {
+            updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+            findUnique: jest.fn().mockResolvedValue(null),
+            findFirst: jest.fn().mockResolvedValue({ lotNo: 'PKG-2026-0025' }),
+            count: jest.fn().mockResolvedValue(25),
+            create: jest.fn().mockResolvedValue({
+              id: 'lot-fg-1',
+              lotNo: 'PKG-2026-0026',
+              type: 'PACKED',
+              productForm: 'WHOLE_BEAN',
+              packageCount: 49,
+              totalWeightKg: 49.0,
+              availableWeightKg: 49.0,
+              warehouseId: 'wh-finished',
+            }),
           },
-          notification: {
-            create: jest.fn(),
-          },
-        });
+          packingJobLot: { update: jest.fn().mockResolvedValue({ id: 'pjl-1' }) },
+          inventoryLedger: { create: jest.fn().mockResolvedValue({ id: 'ledger-1' }) },
+        };
+        return callback(tx);
       });
 
-      mockPrismaService.$transaction.mockImplementation(mockTransaction);
+      const res = await service.complete('job-1', {
+        actualQuantity: 49, // 49 bags * 1kg = 49 kg
+        damagedPackages: 1, // 1 bag damaged (total 50 bags consumed)
+        actualCoffeeConsumedKg: 50,
+      });
 
-      // Act
-      const result = await service.complete('job1', { warehouseId: 'wh1' });
+      expect(res.status).toBe('COMPLETED');
+      expect(res.actualQuantity).toBe(49);
+      expect(res.damagedPackages).toBe(1);
+      expect(res.actualPackagedWeightKg).toBe(49.0);
+      expect(res.coffeeLossKg).toBe(1.0);
+      expect(res.yieldPercent).toBe(98.0);
+      expect(res.lossPercent).toBe(2.0);
+      expect(res.finishedGoodsLot.type).toBe('PACKED');
+      expect(res.finishedGoodsLot.packageCount).toBe(49);
+      expect(res.finishedGoodsLot.lotNo).toBe('PKG-2026-0026');
+    });
+  });
 
-      // Assert
-      expect(finishedGoodsNotes).toContain('PKJ-2026-001');
-      expect(finishedGoodsNotes).toContain('1kg Bag');
-      expect(finishedGoodsNotes).toContain('120 units');
-      expect(ledgerNotes.some(note => note.includes('1kg Bag'))).toBe(true);
-      expect(ledgerNotes.some(note => note.includes('120 units'))).toBe(true);
-      expect(result.finishedGoodsLot.packageType).toBe('1kg Bag');
-      expect(result.finishedGoodsLot.units).toBe(120);
+  describe('cancel()', () => {
+    it('should reject cancelling an already completed job', async () => {
+      mockPrismaService.packingJob.findUnique.mockResolvedValueOnce({
+        id: 'job-c1',
+        status: 'COMPLETED',
+        packing_job_lots: [],
+      });
+
+      await expect(service.cancel('job-c1')).rejects.toThrow(BadRequestException);
     });
 
-    it('[PHASE 2] should consume physical and available inventory correctly', async () => {
-      // Arrange: Phase 2 - proper accounting with UNRESERVED roasted inventory
-      const mockJob = {
-        id: 'job1',
-        jobNo: 'PKJ-2026-001',
-        totalWeightKg: 80,  // Consuming 80kg
-        quantity: 160,
-        status: 'IN_PROGRESS',
-        roasting_batches: {
-          output_lot: {
-            id: 'roasted-lot-1',
-            lotNo: 'LOT-2026-0100',
-            totalWeightKg: 200,       // Physical inventory
-            availableWeightKg: 200,   // All available (not reserved)
-            reservedWeightKg: 0,      // Not reserved for any operation
-            originId: 'origin1',
-            roastLevel: 'MEDIUM',
-            grade: 'PREMIUM',
-            coffee_origins: { name: 'Ethiopian' },
-          },
-        },
-        package_sizes: {
-          name: '500g Bag',
-          weightKg: 0.5,
-        },
-      };
-
-      mockPrismaService.packingJob.findUnique.mockResolvedValue(mockJob);
-      mockPrismaService.inventoryLot.count.mockResolvedValue(200);
-
-      let inventoryUpdateVerified = false;
-      let ledgerBalanceVerified = false;
-
-      const mockTransaction = jest.fn((callback) => {
-        return callback({
-          inventoryLot: {
-            updateMany: jest.fn((params) => {
-              // PHASE 2 VERIFICATION: Consume physical AND available (not reserved)
-              inventoryUpdateVerified = 
-                params.data.totalWeightKg?.decrement === 80 &&
-                params.data.availableWeightKg?.decrement === 80 &&
-                params.data.reservedWeightKg === undefined && // NOT touched
-                params.where.totalWeightKg?.gte === 80 &&  // Guard
-                params.where.availableWeightKg?.gte === 80;  // Guard
-              
-              return Promise.resolve({ count: 1 });
-            }),
-            findUnique: jest.fn((params) => {
-              if (params.select?.totalWeightKg) {
-                // After consuming 80kg: 200 - 80 = 120kg remaining
-                return Promise.resolve({ totalWeightKg: 120 });
-              }
-              return Promise.resolve({});
-            }),
-            count: jest.fn().mockResolvedValue(200),
-            create: jest.fn(() => 
-              Promise.resolve({
-                id: 'finished-1',
-                lotNo: 'LOT-2026-0201',
-              })
-            ),
-          },
-          inventoryLedger: {
-            create: jest.fn((params) => {
-              if (params.data.type === 'OUT') {
-                // PHASE 2 VERIFICATION: Balance is physical (total), not available
-                ledgerBalanceVerified = params.data.balanceAfter === 120;
-              }
-              return Promise.resolve({});
-            }),
-          },
-          packingJob: {
-            updateMany: jest.fn(() => Promise.resolve({ count: 1 })),
-            findUnique: jest.fn(() => Promise.resolve({ ...mockJob, status: 'COMPLETED' })),
-          },
-          user: {
-            findMany: jest.fn(() => Promise.resolve([])),
-          },
-          notification: {
-            create: jest.fn(),
-          },
-        });
+    it('should release reserved bulk coffee stock and set status to CANCELLED', async () => {
+      mockPrismaService.packingJob.findUnique.mockResolvedValueOnce({
+        id: 'job-s1',
+        jobNo: 'PKJ-2026-0005',
+        status: 'SCHEDULED',
+        packing_job_lots: [{ inventoryLotId: 'lot-r1', allocatedKg: 30 }],
       });
 
-      mockPrismaService.$transaction.mockImplementation(mockTransaction);
-
-      // Act
-      const result = await service.complete('job1', {
-        warehouseId: 'wh1',
+      mockPrismaService.$transaction.mockImplementation(async (callback) => {
+        const tx = {
+          packingJob: { update: jest.fn().mockResolvedValue({ id: 'job-s1', status: 'CANCELLED' }) },
+          inventoryLot: { update: jest.fn().mockResolvedValue({ id: 'lot-r1' }) },
+        };
+        return callback(tx);
       });
 
-      // Assert Phase 2 Correctness
-      expect(inventoryUpdateVerified).toBe(true);
-      expect(ledgerBalanceVerified).toBe(true);
-      expect(result.success).toBe(true);
-      
-      // Invariant Check:
-      // Before: total=200, available=200, reserved=0 → 200 = 200 + 0 ✓
-      // After:  total=120, available=120, reserved=0 → 120 = 120 + 0 ✓
+      const res = await service.cancel('job-s1');
+      expect(res.success).toBe(true);
+      expect(res.message).toContain('cancelled');
     });
   });
 });
