@@ -104,20 +104,20 @@ describe('Live Supabase Integration: Grinding Production Workflow', () => {
   afterAll(async () => {
     // Teardown test artifacts
     if (createdGroundLotId) {
-      await prisma.inventoryLedger.deleteMany({ where: { lotId: createdGroundLotId } }).catch(() => {});
-      await prisma.inventoryLot.delete({ where: { id: createdGroundLotId } }).catch(() => {});
+      await prisma.inventoryLedger.deleteMany({ where: { lotId: createdGroundLotId } }).catch(() => { });
+      await prisma.inventoryLot.delete({ where: { id: createdGroundLotId } }).catch(() => { });
     }
     if (createdJobId) {
-      await prisma.grindingJobLot.deleteMany({ where: { grindingJobId: createdJobId } }).catch(() => {});
-      await prisma.grindingJob.delete({ where: { id: createdJobId } }).catch(() => {});
+      await prisma.grindingJobLot.deleteMany({ where: { grindingJobId: createdJobId } }).catch(() => { });
+      await prisma.grindingJob.delete({ where: { id: createdJobId } }).catch(() => { });
     }
     if (testRoastedLot1Id) {
-      await prisma.inventoryLedger.deleteMany({ where: { lotId: testRoastedLot1Id } }).catch(() => {});
-      await prisma.inventoryLot.delete({ where: { id: testRoastedLot1Id } }).catch(() => {});
+      await prisma.inventoryLedger.deleteMany({ where: { lotId: testRoastedLot1Id } }).catch(() => { });
+      await prisma.inventoryLot.delete({ where: { id: testRoastedLot1Id } }).catch(() => { });
     }
     if (testRoastedLot2Id) {
-      await prisma.inventoryLedger.deleteMany({ where: { lotId: testRoastedLot2Id } }).catch(() => {});
-      await prisma.inventoryLot.delete({ where: { id: testRoastedLot2Id } }).catch(() => {});
+      await prisma.inventoryLedger.deleteMany({ where: { lotId: testRoastedLot2Id } }).catch(() => { });
+      await prisma.inventoryLot.delete({ where: { id: testRoastedLot2Id } }).catch(() => { });
     }
     await prisma.$disconnect();
   });
@@ -274,3 +274,4 @@ describe('Live Supabase Integration: Grinding Production Workflow', () => {
     expect(trace.sourceLotsTraceability.length).toBe(2);
   });
 });
+

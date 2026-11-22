@@ -14,7 +14,7 @@ import { RoastLevel } from '@prisma/client';
 @UseGuards(JwtAuthGuard)
 @Controller({ path: 'grinding', version: '1' })
 export class GrindingController {
-  constructor(private readonly svc: GrindingService) {}
+  constructor(private readonly svc: GrindingService) { }
 
   @Get('stats')
   @ApiOperation({ summary: 'Get overall grinding production, yield and loss statistics' })
@@ -91,3 +91,4 @@ export class GrindingController {
     return { success: true, data, message: 'Grinding job cancelled and reserved stock released' };
   }
 }
+

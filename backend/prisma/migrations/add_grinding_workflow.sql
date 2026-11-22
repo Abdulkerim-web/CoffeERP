@@ -75,3 +75,4 @@ END $$;
 INSERT INTO "warehouses" ("id", "code", "name", "type", "address", "isActive", "createdAt", "updatedAt")
 VALUES (gen_random_uuid()::text, 'WH-GROUND', 'Ground Coffee Store', 'GROUND_COFFEE', 'Main Facility - Block B2', true, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
 ON CONFLICT ("code") DO NOTHING;
+

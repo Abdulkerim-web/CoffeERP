@@ -9,4 +9,5 @@ import { PrismaModule } from '../../prisma/prisma.module';
   providers: [GrindingService],
   exports: [GrindingService],
 })
-export class GrindingModule {}
+export class GrindingModule { }
+

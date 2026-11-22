@@ -61,3 +61,4 @@ export class CreateGrindingJobDto {
   @Type(() => GrindingJobLotItemDto)
   lots: GrindingJobLotItemDto[];
 }
+

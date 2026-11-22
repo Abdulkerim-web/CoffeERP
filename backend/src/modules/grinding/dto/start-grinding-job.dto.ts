@@ -22,3 +22,4 @@ export class StartGrindingJobDto {
   @IsOptional()
   notes?: string;
 }
+
