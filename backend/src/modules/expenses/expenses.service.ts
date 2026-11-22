@@ -66,11 +66,77 @@ export class ExpensesService {
     });
   }
 
-  async markPaid(id: string) {
-    const exp = await this.prisma.expenseRecord.findUnique({ where: { id } });
+  async markPaid(
+    id: string,
+    dto?: { bankAccountId?: string; paymentMethod?: string; reference?: string },
+    userId?: string,
+  ) {
+    const exp = await this.prisma.expenseRecord.findUnique({
+      where: { id },
+      include: { expense_categories: true },
+    });
     if (!exp) throw new NotFoundException('Expense not found.');
     if (exp.status !== 'APPROVED') throw new BadRequestException('Expense must be approved before marking paid.');
-    return this.prisma.expenseRecord.update({ where: { id }, data: { paidAt: new Date() } });
+    if (exp.paidAt) throw new BadRequestException('Expense is already marked as paid.');
+
+    return this.prisma.$transaction(async (tx) => {
+      let bankTxId: string | null = null;
+      if (dto?.bankAccountId) {
+        const bankAccount = await tx.bankAccount.findUnique({ where: { id: dto.bankAccountId } });
+        if (!bankAccount || !bankAccount.isActive) {
+          throw new BadRequestException('Selected bank account is invalid or inactive.');
+        }
+        if (bankAccount.balance < exp.amount) {
+          throw new BadRequestException(
+            `Insufficient funds in bank account ${bankAccount.accountName}. Available: ETB ${bankAccount.balance.toLocaleString()}, Required: ETB ${exp.amount.toLocaleString()}.`,
+          );
+        }
+
+        const newBalance = Number((bankAccount.balance - exp.amount).toFixed(2));
+        const countTx = await tx.bankTransaction.count();
+        const currentYear = new Date().getFullYear();
+        let nextTxNum = countTx + 1;
+        let transactionNo = `BTX-${currentYear}-${String(nextTxNum).padStart(4, '0')}`;
+        while (await tx.bankTransaction.findUnique({ where: { transactionNo } })) {
+          nextTxNum++;
+          transactionNo = `BTX-${currentYear}-${String(nextTxNum).padStart(4, '0')}`;
+        }
+
+        const bankTx = await tx.bankTransaction.create({
+          data: {
+            transactionNo,
+            bankAccountId: dto.bankAccountId,
+            type: 'WITHDRAWAL',
+            amount: exp.amount,
+            balanceAfter: newBalance,
+            description: `Expense payout: ${exp.description} (${exp.expense_categories.name})`,
+            reference: dto.reference || exp.expenseNo,
+            transactionDate: new Date(),
+            recordedById: userId || exp.submittedById,
+          },
+        });
+        bankTxId = bankTx.id;
+
+        await tx.bankAccount.update({
+          where: { id: dto.bankAccountId },
+          data: { balance: newBalance },
+        });
+      }
+
+      return tx.expenseRecord.update({
+        where: { id },
+        data: {
+          paidAt: new Date(),
+          bankAccountId: dto?.bankAccountId || null,
+          paymentMethod: dto?.paymentMethod || 'BANK_TRANSFER',
+          bankTxRef: bankTxId || null,
+        },
+        include: {
+          expense_categories: true,
+          bank_accounts: true,
+        },
+      });
+    }, { maxWait: 15000, timeout: 30000 });
   }
 
   async getSummary(month: number, year: number) {

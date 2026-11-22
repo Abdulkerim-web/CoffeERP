@@ -74,9 +74,38 @@ export class DeliveryService {
         where: { id: d.orderId },
         data: { status: 'DELIVERED' },
       });
+
+      // Establish Customer Receivable (Customer Obligation) upon verified delivery
+      const order = await tx.order.findUnique({
+        where: { id: d.orderId },
+        include: { customers: true },
+      });
+      if (order) {
+        const existingRec = await tx.customerReceivable.findUnique({
+          where: { orderId: order.id },
+        });
+        if (!existingRec) {
+          const count = await tx.customerReceivable.count();
+          const invoiceNo = `INV-${new Date().getFullYear()}-${String(count + 1).padStart(4, '0')}`;
+          const termsDays = order.customers?.paymentTermsDays || 30;
+          const dueDate = new Date(Date.now() + termsDays * 86400000);
+          await tx.customerReceivable.create({
+            data: {
+              invoiceNo,
+              orderId: order.id,
+              customerId: order.customerId,
+              totalAmount: order.totalAmount,
+              paidAmount: 0,
+              balance: order.totalAmount,
+              status: 'UNPAID',
+              dueDate,
+            },
+          });
+        }
+      }
       
       return delivery;
-    });
+    }, { maxWait: 15000, timeout: 30000 });
   }
 
   /**

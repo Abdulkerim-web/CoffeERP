@@ -53,12 +53,16 @@ export class ExpensesController {
   }
 
   @Put(':id/pay')
-  @Roles(UserRole.ACCOUNTANT)
+  @Roles(UserRole.GENERAL_MANAGER, UserRole.OPERATIONS_MANAGER, UserRole.ACCOUNTANT)
   @HttpCode(HttpStatus.OK)
-  @ApiOperation({ summary: 'Mark approved expense as paid' })
-  async pay(@Param('id') id: string) {
-    const data = await this.expensesService.markPaid(id);
-    return { success: true, data, message: 'Expense marked as paid' };
+  @ApiOperation({ summary: 'Mark approved expense as paid and debit bank account' })
+  async pay(
+    @Param('id') id: string,
+    @Body() body: { bankAccountId?: string; paymentMethod?: string; reference?: string },
+    @CurrentUser('id') userId: string,
+  ) {
+    const data = await this.expensesService.markPaid(id, body, userId);
+    return { success: true, data, message: 'Expense marked as paid and treasury updated' };
   }
 
   @Get('summary')

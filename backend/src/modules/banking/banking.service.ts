@@ -33,7 +33,13 @@ export class BankingService {
     if (!account) throw new NotFoundException('Bank account not found');
 
     const count = await this.prisma.bankTransaction.count();
-    const transactionNo = `BTX-${new Date().getFullYear()}-${String(count + 1).padStart(4, '0')}`;
+    const currentYear = new Date().getFullYear();
+    let nextNum = count + 1;
+    let transactionNo = `BTX-${currentYear}-${String(nextNum).padStart(4, '0')}`;
+    while (await this.prisma.bankTransaction.findUnique({ where: { transactionNo } })) {
+      nextNum++;
+      transactionNo = `BTX-${currentYear}-${String(nextNum).padStart(4, '0')}`;
+    }
     const isCredit = data.type === 'DEPOSIT';
     const newBalance = isCredit ? account.balance + data.amount : account.balance - data.amount;
 

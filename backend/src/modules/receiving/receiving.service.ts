@@ -299,11 +299,39 @@ export class ReceivingService {
             where: { id: po.id },
             data: { status: acceptedTotal >= po.quantityKg ? 'FULLY_RECEIVED' : 'PARTIALLY_RECEIVED' },
           });
+
+          // Automatically establish Supplier Obligation (Accounts Payable) for accepted coffee
+          const existingPayable = await tx.supplierPayable.findUnique({
+            where: { receivingRecordId: id },
+          });
+          if (!existingPayable && po.agreedPricePerKg > 0) {
+            const countPayable = await tx.supplierPayable.count();
+            const payableNo = `PAYABLE-${new Date().getFullYear()}-${String(countPayable + 1).padStart(4, '0')}`;
+            const totalObligation = Number((acceptedQuantity * po.agreedPricePerKg).toFixed(2));
+            const dueDate = new Date(Date.now() + 30 * 86400000); // Standard Net 30 days
+            await tx.supplierPayable.create({
+              data: {
+                payableNo,
+                supplierId: record.supplierId,
+                purchaseOrderId: po.id,
+                receivingRecordId: id,
+                acceptedQuantityKg: acceptedQuantity,
+                agreedPricePerKg: po.agreedPricePerKg,
+                totalAmount: totalObligation,
+                paidAmount: 0,
+                balance: totalObligation,
+                currency: po.currency || 'ETB',
+                dueDate,
+                status: 'UNPAID',
+                notes: `Supplier obligation for GRN ${record.grnNo} (${acceptedQuantity} kg @ ETB ${po.agreedPricePerKg}/kg)`,
+              },
+            });
+          }
         }
       }
 
       return lot;
-    });
+    }, { maxWait: 15000, timeout: 30000 });
   }
 
   async reject(id: string, reason: string) {
@@ -373,7 +401,7 @@ export class ReceivingService {
       }
 
       return rejectedRecord;
-    });
+    }, { maxWait: 15000, timeout: 30000 });
   }
 
   /**

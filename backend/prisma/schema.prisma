@@ -112,6 +112,8 @@ model BankAccount {
   updatedAt            DateTime             @updatedAt
   bank_transactions    BankTransaction[]
   payment_transactions PaymentTransaction[]
+  supplier_payments    SupplierPayment[]
+  expense_records      ExpenseRecord[]
 
   @@map("bank_accounts")
 }
@@ -356,9 +358,13 @@ model ExpenseRecord {
   approvedAt                                 DateTime?
   paidAt                                     DateTime?
   rejectionReason                            String?
+  bankAccountId                              String?
+  paymentMethod                              String?         @default("BANK_TRANSFER")
+  bankTxRef                                  String?
   notes                                      String?
   createdAt                                  DateTime        @default(now())
   updatedAt                                  DateTime        @updatedAt
+  bank_accounts                              BankAccount?    @relation(fields: [bankAccountId], references: [id])
   users_expense_records_approvedByIdTousers  User?           @relation("expense_records_approvedByIdTousers", fields: [approvedById], references: [id])
   expense_categories                         ExpenseCategory @relation(fields: [categoryId], references: [id])
   users_expense_records_submittedByIdTousers User            @relation("expense_records_submittedByIdTousers", fields: [submittedById], references: [id])
@@ -863,6 +869,7 @@ model PurchaseOrder {
   suppliers         Supplier          @relation(fields: [supplierId], references: [id])
   receiving_records ReceivingRecord[]
   evaluations       SupplierEvaluation[]
+  supplier_payables SupplierPayable[]
 
   @@map("purchase_orders")
 }
@@ -971,6 +978,7 @@ model ReceivingRecord {
   purchase_orders     PurchaseOrder?     @relation(fields: [purchaseOrderId], references: [id])
   suppliers           Supplier           @relation(fields: [supplierId], references: [id])
   evaluations         SupplierEvaluation[]
+  supplier_payables   SupplierPayable?
 
   @@map("receiving_records")
 }
@@ -1132,6 +1140,8 @@ model Supplier {
   receiving_records ReceivingRecord[]
   supplier_returns  SupplierReturn[]
   evaluations       SupplierEvaluation[]
+  supplier_payables SupplierPayable[]
+  supplier_payments SupplierPayment[]
   user              User?             @relation("SupplierUser", fields: [userId], references: [id])
 
   @@map("suppliers")
@@ -1239,6 +1249,7 @@ model User {
   sessions                                                 Session[]
   supplier                                                 Supplier?            @relation("SupplierUser")
   supplier_evaluations                                     SupplierEvaluation[]
+  supplier_payments                                        SupplierPayment[]
 
   @@map("users")
 }
@@ -1441,6 +1452,7 @@ enum PaymentStatus {
   PARTIAL
   PAID
   OVERDUE
+  DISPUTED
 }
 
 enum ProcessingMethod {
@@ -1475,3 +1487,59 @@ enum UserStatus {
   INACTIVE
   SUSPENDED
 }
+
+model SupplierPayable {
+  id                 String             @id @default(uuid())
+  payableNo          String             @unique
+  supplierId         String
+  purchaseOrderId    String?
+  receivingRecordId  String?            @unique
+  invoiceNo          String?
+  acceptedQuantityKg Float
+  agreedPricePerKg   Float
+  totalAmount        Float
+  paidAmount         Float              @default(0)
+  balance            Float
+  currency           String             @default("ETB")
+  dueDate            DateTime
+  status             PaymentStatus      @default(UNPAID)
+  notes              String?
+  createdAt          DateTime           @default(now())
+  updatedAt          DateTime           @updatedAt
+
+  suppliers          Supplier           @relation(fields: [supplierId], references: [id])
+  purchase_orders    PurchaseOrder?     @relation(fields: [purchaseOrderId], references: [id])
+  receiving_records  ReceivingRecord?   @relation(fields: [receivingRecordId], references: [id])
+  supplier_payments  SupplierPayment[]
+
+  @@index([supplierId, status])
+  @@index([dueDate])
+  @@map("supplier_payables")
+}
+
+model SupplierPayment {
+  id                String          @id @default(uuid())
+  paymentNo         String          @unique
+  supplierId        String
+  payableId         String
+  amount            Float
+  paymentDate       DateTime        @default(now())
+  method            String          @default("BANK_TRANSFER")
+  bankAccountId     String?
+  bankTxRef         String?
+  reference         String?
+  recordedById      String
+  notes             String?
+  createdAt         DateTime        @default(now())
+
+  suppliers         Supplier        @relation(fields: [supplierId], references: [id])
+  supplier_payables SupplierPayable @relation(fields: [payableId], references: [id])
+  bank_accounts     BankAccount?    @relation(fields: [bankAccountId], references: [id])
+  users             User            @relation(fields: [recordedById], references: [id])
+
+  @@index([supplierId])
+  @@index([payableId])
+  @@index([paymentDate])
+  @@map("supplier_payments")
+}
+
