@@ -289,6 +289,8 @@ model Customer {
   tinNumber            String?
   creditLimit          Float                @default(0)
   paymentTermsDays     Int                  @default(30)
+  contactPerson        String?
+  creditStatus         String               @default("GOOD_STANDING")
   isActive             Boolean              @default(true)
   notes                String?
   createdAt            DateTime             @default(now())
@@ -429,6 +431,7 @@ model InventoryReservation {
   lotId          String
   orderId        String
   quantityKg     Float
+  packageCount   Int?
   status         String       @default("ACTIVE")
   createdAt      DateTime     @default(now())
   updatedAt      DateTime     @updatedAt
@@ -571,19 +574,22 @@ model Notification {
 }
 
 model OrderLineItem {
-  id             String       @id @default(uuid())
-  orderId        String
-  originId       String
-  roastLevel     RoastLevel
-  packageSizeId  String
-  quantity       Int
-  weightKg       Float
-  unitPrice      Float
-  lineTotal      Float
-  createdAt      DateTime     @default(now())
-  orders         Order        @relation(fields: [orderId], references: [id], onDelete: Cascade)
-  coffee_origins CoffeeOrigin @relation(fields: [originId], references: [id])
-  package_sizes  PackageSize  @relation(fields: [packageSizeId], references: [id])
+  id                  String           @id @default(uuid())
+  orderId             String
+  originId            String
+  roastLevel          RoastLevel
+  packageSizeId       String
+  productForm         String?          @default("WHOLE_BEAN")
+  packagingMaterialId String?
+  quantity            Int
+  weightKg            Float
+  unitPrice           Float
+  lineTotal           Float
+  createdAt           DateTime         @default(now())
+  orders              Order            @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  coffee_origins      CoffeeOrigin     @relation(fields: [originId], references: [id])
+  package_sizes       PackageSize      @relation(fields: [packageSizeId], references: [id])
+  packing_materials   PackingMaterial? @relation(fields: [packagingMaterialId], references: [id])
 
   @@map("order_line_items")
 }
@@ -596,13 +602,20 @@ model Order {
   createdById                       String
   confirmedById                     String?
   confirmedAt                       DateTime?
+  approvedById                      String?
+  approvedAt                        DateTime?
+  rejectedById                      String?
+  rejectedAt                        DateTime?
+  rejectionReason                   String?
   status                            OrderStatus            @default(DRAFT)
   subtotal                          Float                  @default(0)
   taxAmount                         Float                  @default(0)
   totalAmount                       Float                  @default(0)
   currency                          String                 @default("ETB")
+  paymentTerms                      String?                @default("NET_30")
   deliveryDate                      DateTime?
   deliveryAddress                   String?
+  customerInstructions              String?
   notes                             String?
   cancellationReason                String?
   cancelledAt                       DateTime?
@@ -615,6 +628,8 @@ model Order {
   customer_branches                 CustomerBranch?        @relation(fields: [branchId], references: [id])
   users_orders_confirmedByIdTousers User?                  @relation("orders_confirmedByIdTousers", fields: [confirmedById], references: [id])
   users_orders_createdByIdTousers   User                   @relation("orders_createdByIdTousers", fields: [createdById], references: [id])
+  users_orders_approvedByIdTousers  User?                  @relation("orders_approvedByIdTousers", fields: [approvedById], references: [id])
+  users_orders_rejectedByIdTousers  User?                  @relation("orders_rejectedByIdTousers", fields: [rejectedById], references: [id])
   customers                         Customer               @relation(fields: [customerId], references: [id])
   packing_jobs                      PackingJob[]
   roasting_jobs                     RoastingJob[]
@@ -717,6 +732,7 @@ model PackingMaterial {
   packing_material_usages PackingMaterialUsage[]
   packing_jobs            PackingJob[]           @relation("packing_job_material")
   inventory_lots          InventoryLot[]
+  order_line_items        OrderLineItem[]
 
   @@map("packing_materials")
 }
@@ -1209,6 +1225,8 @@ model User {
   notifications                                            Notification[]
   orders_orders_confirmedByIdTousers                       Order[]              @relation("orders_confirmedByIdTousers")
   orders_orders_createdByIdTousers                         Order[]              @relation("orders_createdByIdTousers")
+  orders_orders_approvedByIdTousers                        Order[]              @relation("orders_approvedByIdTousers")
+  orders_orders_rejectedByIdTousers                        Order[]              @relation("orders_rejectedByIdTousers")
   packing_jobs                                             PackingJob[]
   payment_transactions                                     PaymentTransaction[]
   payroll_runs_payroll_runs_approvedByIdTousers            PayrollRun[]         @relation("payroll_runs_approvedByIdTousers")
@@ -1403,9 +1421,15 @@ enum NotificationType {
 
 enum OrderStatus {
   DRAFT
+  PENDING_APPROVAL
+  APPROVED
+  REJECTED
   CONFIRMED
+  RESERVED
   IN_PRODUCTION
   PACKED
+  PARTIALLY_FULFILLED
+  FULFILLED
   OUT_FOR_DELIVERY
   DELIVERED
   CANCELLED

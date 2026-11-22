@@ -68,4 +68,11 @@ export class CustomersController {
     const data = await this.customersService.getReceivables(id);
     return { success: true, data, message: 'Receivables retrieved' };
   }
+
+  @Get(':id/orders')
+  @ApiOperation({ summary: 'Get customer order history with product lines and approvals' })
+  async getCustomerOrders(@Param('id') id: string) {
+    const data = await this.customersService.getCustomerOrders(id);
+    return { success: true, data, message: 'Customer order history retrieved' };
+  }
 }
