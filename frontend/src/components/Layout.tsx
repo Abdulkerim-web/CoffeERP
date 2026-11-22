@@ -21,9 +21,10 @@ const NAV_STOREKEEPER = [
     ],
   },
   {
-    section: 'INVENTORY',
+    section: 'INVENTORY & PRODUCTION',
     links: [
       { to: '/inventory',       icon: '🏭', label: 'Stock & Lots' },
+      { to: '/packaging',       icon: '📦', label: 'Packaging & FG' },
     ],
   },
   {
@@ -162,7 +163,7 @@ function getTitle(pathname: string) {
     '/machines':     'Machines & Equipment',
     '/roasting':     'Roasting Jobs',
     // '/processing':   'Green Coffee Processing',  // DEPRECATED: Phase 2C
-    '/packaging':    'Packing Jobs',
+    '/packaging':    '📦 Packaging Operations & Finished Goods',
     '/delivery':     'Delivery Management',
     '/banking':      'Banking & Transactions',
     '/payroll':      'Payroll Management',
