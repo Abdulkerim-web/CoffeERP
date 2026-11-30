@@ -1,0 +1,185 @@
+import { PrismaService } from '../../prisma/prisma.service';
+export declare class FarmsService {
+    private readonly prisma;
+    constructor(prisma: PrismaService);
+    findAll(): Promise<{
+        origins: ({
+            _count: {
+                roasting_jobs: number;
+                inventory_lots: number;
+            };
+        } & {
+            description: string | null;
+            id: string;
+            name: string;
+            createdAt: Date;
+            updatedAt: Date;
+            isActive: boolean;
+            region: string;
+            code: string;
+            isPortalVisible: boolean;
+            portalDisplayName: string | null;
+            isPreferredReserve: boolean;
+            reserveTargetKg: number;
+        })[];
+        activeLots: number;
+        origins_with_stock: number;
+    }>;
+    getFarms(): Promise<any[]>;
+    getTraceability(lotId: string): Promise<({
+        roasting_jobs: ({
+            coffee_origins: {
+                description: string | null;
+                id: string;
+                name: string;
+                createdAt: Date;
+                updatedAt: Date;
+                isActive: boolean;
+                region: string;
+                code: string;
+                isPortalVisible: boolean;
+                portalDisplayName: string | null;
+                isPreferredReserve: boolean;
+                reserveTargetKg: number;
+            };
+        } & {
+            id: string;
+            status: string;
+            createdAt: Date;
+            updatedAt: Date;
+            notes: string | null;
+            originId: string;
+            reserveTargetKg: number;
+            roastLevel: import(".prisma/client").$Enums.RoastLevel;
+            lotId: string;
+            machineId: string | null;
+            jobNo: string;
+            scheduledAt: Date | null;
+            orderId: string | null;
+            greenHandoverId: string | null;
+            assignedRoasterId: string | null;
+            targetWeightKg: number;
+            customerTargetKg: number;
+            customerProducedKg: number;
+            reserveProducedKg: number;
+        })[];
+        receiving_records: ({
+            purchase_orders: ({
+                suppliers: {
+                    id: string;
+                    email: string | null;
+                    name: string;
+                    phone: string;
+                    createdAt: Date;
+                    updatedAt: Date;
+                    businessType: string | null;
+                    address: string | null;
+                    tinNumber: string | null;
+                    contactPerson: string | null;
+                    isActive: boolean;
+                    notes: string | null;
+                    userId: string | null;
+                    region: string | null;
+                    taxId: string | null;
+                    bankName: string | null;
+                    bankAccountNo: string | null;
+                    registrationNo: string | null;
+                    origins: string[];
+                    supplierId: string;
+                    rating: number;
+                    performanceScore: number;
+                    onTimeDeliveryPct: number;
+                    qualityPassPct: number;
+                    lastDeliveryDate: Date | null;
+                    totalDeliveries: number;
+                    verificationStatus: string;
+                    verifiedAt: Date | null;
+                    avgBeanQuality: number;
+                    avgService: number;
+                    avgTimeliness: number;
+                    totalEvaluations: number;
+                };
+            } & {
+                currency: string;
+                id: string;
+                status: string;
+                createdAt: Date;
+                updatedAt: Date;
+                notes: string | null;
+                supplierId: string;
+                quantityKg: number;
+                orderNo: string;
+                purchaseRequestId: string | null;
+                agreedPricePerKg: number;
+                totalAmount: number;
+                deliveryDate: Date | null;
+                sentAt: Date | null;
+            }) | null;
+        } & {
+            id: string;
+            status: string;
+            createdAt: Date;
+            updatedAt: Date;
+            notes: string | null;
+            supplierId: string;
+            originId: string | null;
+            rejectionReason: string | null;
+            grnNo: string;
+            purchaseOrderId: string | null;
+            receivedDate: Date;
+            numberOfBags: number;
+            grossWeightKg: number;
+            tare: number;
+            moisturePercent: number;
+            netWeightKg: number;
+            acceptedWeightKg: number | null;
+            truckNo: string | null;
+            driverName: string | null;
+            confirmedAt: Date | null;
+            rejectedAt: Date | null;
+        }) | null;
+        coffee_origins: {
+            description: string | null;
+            id: string;
+            name: string;
+            createdAt: Date;
+            updatedAt: Date;
+            isActive: boolean;
+            region: string;
+            code: string;
+            isPortalVisible: boolean;
+            portalDisplayName: string | null;
+            isPreferredReserve: boolean;
+            reserveTargetKg: number;
+        };
+    } & {
+        type: string;
+        id: string;
+        createdAt: Date;
+        updatedAt: Date;
+        isActive: boolean;
+        notes: string | null;
+        originId: string;
+        moisturePercent: number | null;
+        receivingRecordId: string | null;
+        grade: import(".prisma/client").$Enums.CoffeeGrade | null;
+        lotNo: string;
+        roastLevel: import(".prisma/client").$Enums.RoastLevel | null;
+        totalWeightKg: number;
+        availableWeightKg: number;
+        reservedWeightKg: number;
+        pricePerKg: number | null;
+        harvestYear: number | null;
+        processingMethod: import(".prisma/client").$Enums.ProcessingMethod | null;
+        isReserveStock: boolean;
+        reserveAllocatedKg: number;
+        custodyStatus: import(".prisma/client").$Enums.RoastedCustodyStatus | null;
+        productForm: string | null;
+        packageCount: number | null;
+        warehouseId: string;
+        processingOutputLotId: string | null;
+        packageSizeId: string | null;
+        packagingMaterialId: string | null;
+    }) | null>;
+    getOriginStats(): Promise<any[]>;
+}

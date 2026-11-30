@@ -1,0 +1,40 @@
+import { OnModuleInit } from '@nestjs/common';
+import { PrismaService } from '../../prisma/prisma.service';
+import { SystemMetricsDto, PerformanceSummaryDto, ErrorTrendDto, UserAnalyticsDto } from './dto/system-metrics.dto';
+type SystemMetrics = SystemMetricsDto;
+export declare class MonitoringService implements OnModuleInit {
+    private readonly prisma;
+    private readonly logger;
+    private readonly metricsBuffer;
+    private readonly maxBufferSize;
+    constructor(prisma: PrismaService);
+    onModuleInit(): void;
+    private setupDatadogClient;
+    recordApiMetrics(): Promise<void>;
+    private collectSystemMetrics;
+    private getAverageApiResponseTime;
+    private getErrorRate;
+    private getActiveUserCount;
+    private getDatabaseConnections;
+    private getAverageDatabaseQueryTime;
+    private getCacheHitRate;
+    private getRequestsPerSecond;
+    private sendToDatadog;
+    private checkForAnomalies;
+    private sendAlerts;
+    getSystemMetrics(minutesBack?: number): Promise<SystemMetrics[]>;
+    getCurrentMetrics(): Promise<SystemMetrics>;
+    getPerformanceSummary(hours?: number): Promise<PerformanceSummaryDto>;
+    trackUserAction(userId: string, action: string, metadata?: Record<string, any>): Promise<void>;
+    trackPageView(userId: string, page: string, metrics: {
+        fcp?: number;
+        lcp?: number;
+        cls?: number;
+        fid?: number;
+        ttfb?: number;
+    }): Promise<void>;
+    recordError(userId: string, error: Error, context?: Record<string, any>): Promise<void>;
+    getErrorTrends(hours?: number): Promise<ErrorTrendDto[]>;
+    getUserAnalytics(hours?: number): Promise<UserAnalyticsDto>;
+}
+export {};

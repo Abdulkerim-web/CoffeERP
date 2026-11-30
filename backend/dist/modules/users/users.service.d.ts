@@ -1,0 +1,102 @@
+import { PrismaService } from '../../prisma/prisma.service';
+import { CreateUserDto } from './dto/create-user.dto';
+import { UpdateUserDto } from './dto/update-user.dto';
+import { PaginationDto } from '../../common/dto/pagination.dto';
+export declare class UsersService {
+    private readonly prisma;
+    constructor(prisma: PrismaService);
+    create(dto: CreateUserDto): Promise<{
+        id: string;
+        employeeId: string;
+        email: string;
+        name: string;
+        phone: string | null;
+        role: import(".prisma/client").$Enums.UserRole;
+        status: import(".prisma/client").$Enums.UserStatus;
+        department: string;
+        avatarColor: string;
+        createdAt: Date;
+    }>;
+    findAll(query: PaginationDto): Promise<{
+        success: boolean;
+        data: {
+            id: string;
+            employeeId: string;
+            email: string;
+            name: string;
+            phone: string | null;
+            role: import(".prisma/client").$Enums.UserRole;
+            status: import(".prisma/client").$Enums.UserStatus;
+            department: string;
+            avatarColor: string;
+            lastLoginAt: Date | null;
+            createdAt: Date;
+        }[];
+        meta: {
+            total: number;
+            page: number;
+            limit: number;
+            totalPages: number;
+            hasNextPage: boolean;
+            hasPrevPage: boolean;
+        };
+        message: string;
+        timestamp: string;
+    }>;
+    findOne(id: string): Promise<{
+        id: string;
+        employeeId: string;
+        email: string;
+        name: string;
+        phone: string | null;
+        role: import(".prisma/client").$Enums.UserRole;
+        status: import(".prisma/client").$Enums.UserStatus;
+        department: string;
+        avatarUrl: string | null;
+        avatarColor: string;
+        lastLoginAt: Date | null;
+        createdAt: Date;
+        updatedAt: Date;
+    }>;
+    update(id: string, dto: UpdateUserDto): Promise<{
+        id: string;
+        employeeId: string;
+        email: string;
+        name: string;
+        role: import(".prisma/client").$Enums.UserRole;
+        status: import(".prisma/client").$Enums.UserStatus;
+        department: string;
+        updatedAt: Date;
+    }>;
+    resetPassword(id: string, newPassword: string): Promise<void>;
+    deactivate(id: string): Promise<{
+        id: string;
+        employeeId: string;
+        email: string;
+        name: string;
+        phone: string | null;
+        passwordHash: string;
+        role: import(".prisma/client").$Enums.UserRole;
+        status: import(".prisma/client").$Enums.UserStatus;
+        department: string;
+        avatarUrl: string | null;
+        avatarColor: string;
+        failedLoginAttempts: number;
+        lockedUntil: Date | null;
+        lastLoginAt: Date | null;
+        createdAt: Date;
+        updatedAt: Date;
+        mfaBackupCodes: string[];
+        mfaEmailOtp: string | null;
+        mfaEmailOtpAttempts: number;
+        mfaEmailOtpExpiresAt: Date | null;
+        mfaPendingBackupCodes: string[];
+        mfaPendingSecret: string | null;
+        mfaSmsOtp: string | null;
+        mfaSmsOtpAttempts: number;
+        mfaSmsOtpExpiresAt: Date | null;
+        mfaTotpEnabled: boolean;
+        mfaTotpSecret: string | null;
+        portal_customer_id: string | null;
+    }>;
+}

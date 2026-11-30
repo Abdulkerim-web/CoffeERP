@@ -1,6 +1,10 @@
 # Dependencies
 **/node_modules/
-**/dist/
+# Allow backend/dist for Render deployment (pre-compiled, skip OOM build on free tier)
+frontend/dist/
+portal/dist/
+mobile/dist/
+# Note: backend/dist/ is intentionally NOT ignored so Render can deploy without compiling
 **/build/
 
 # Environment variables

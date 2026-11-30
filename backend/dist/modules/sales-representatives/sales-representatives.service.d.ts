@@ -1,0 +1,251 @@
+import { PrismaService } from '../../prisma/prisma.service';
+import { UserStatus } from '@prisma/client';
+import { CreateSalesRepDto, UpdateSalesRepDto, CorrectCustomerAttributionDto } from './dto/sales-representatives.dto';
+export declare const SALES_REP_UPLOAD_DIR: string;
+export declare const ALLOWED_ID_MIMES: Set<string>;
+export declare const MAX_ID_FILE_SIZE_BYTES: number;
+export declare class SalesRepresentativesService {
+    private readonly prisma;
+    constructor(prisma: PrismaService);
+    private generateNextRepCode;
+    create(dto: CreateSalesRepDto, createdById: string, file?: Express.Multer.File): Promise<{
+        id: any;
+        repCode: any;
+        fullName: any;
+        phone: any;
+        additionalContact: any;
+        address: any;
+        notes: any;
+        username: any;
+        accountStatus: any;
+        hasIdDocument: boolean;
+        idDocumentName: any;
+        idDocumentMime: any;
+        status: any;
+        registeredAt: any;
+        createdAt: any;
+        updatedAt: any;
+    }>;
+    verifyByCode(repCode: string): Promise<{
+        id: string;
+        repCode: string;
+        fullName: string;
+        status: "ACTIVE";
+    }>;
+    findAll(query: {
+        page?: number;
+        limit?: number;
+        search?: string;
+        status?: UserStatus;
+        sortBy?: string;
+        order?: 'asc' | 'desc';
+    }): Promise<{
+        success: boolean;
+        data: {
+            customerCount: number;
+            totalAttributedSales: number;
+            totalPaymentsCollected: number;
+            commissionEarned: number;
+            commissionPaid: number;
+            outstandingCommission: number;
+            id: any;
+            repCode: any;
+            fullName: any;
+            phone: any;
+            additionalContact: any;
+            address: any;
+            notes: any;
+            username: any;
+            accountStatus: any;
+            hasIdDocument: boolean;
+            idDocumentName: any;
+            idDocumentMime: any;
+            status: any;
+            registeredAt: any;
+            createdAt: any;
+            updatedAt: any;
+        }[];
+        meta: {
+            total: number;
+            page: number;
+            limit: number;
+            totalPages: number;
+            hasNextPage: boolean;
+            hasPrevPage: boolean;
+        };
+        message: string;
+        timestamp: string;
+    }>;
+    findOne(id: string): Promise<{
+        created_by: {
+            id: string;
+            email: string;
+            name: string;
+        } | null;
+        performance: {
+            totalCustomersReferred: number;
+            activeCustomers: number;
+            inactiveCustomers: number;
+            customersWithPurchases: number;
+            totalOrders: number;
+            totalAttributedSales: number;
+            totalPaymentsCollected: number;
+            totalCommissionEarned: number;
+            commissionPaid: number;
+            outstandingCommission: number;
+        };
+        customerPortfolio: {
+            id: string;
+            customerId: string;
+            name: string;
+            businessType: string | null;
+            phone: string;
+            city: string | null;
+            isActive: boolean;
+            registrationDate: Date;
+            orderCount: number;
+            totalSales: number;
+            totalPaymentsCollected: number;
+            lastOrderNo: string | null;
+            lastActivityDate: Date;
+        }[];
+        monthlyTrends: {
+            month: string;
+            customersAcquired: number;
+            attributedRevenue: number;
+            paymentsCollected: number;
+            commissionEarned: number;
+        }[];
+        paymentHistory: {
+            totalAmount: number;
+            allocations: {
+                allocatedAmount: number;
+                sales_commission: {
+                    id: string;
+                    commissionNo: string;
+                };
+                id: string;
+                createdAt: Date;
+                salesCommissionId: string;
+                commissionPaymentId: string;
+            }[];
+            recorded_by: {
+                id: string;
+                name: string;
+            };
+            id: string;
+            createdAt: Date;
+            salesRepresentativeId: string;
+            notes: string | null;
+            reference: string | null;
+            paymentMethod: string;
+            paymentDate: Date;
+            recordedById: string;
+            settlementNo: string;
+        }[];
+        id: any;
+        repCode: any;
+        fullName: any;
+        phone: any;
+        additionalContact: any;
+        address: any;
+        notes: any;
+        username: any;
+        accountStatus: any;
+        hasIdDocument: boolean;
+        idDocumentName: any;
+        idDocumentMime: any;
+        status: any;
+        registeredAt: any;
+        createdAt: any;
+        updatedAt: any;
+    }>;
+    update(id: string, dto: UpdateSalesRepDto, userId: string): Promise<{
+        id: any;
+        repCode: any;
+        fullName: any;
+        phone: any;
+        additionalContact: any;
+        address: any;
+        notes: any;
+        username: any;
+        accountStatus: any;
+        hasIdDocument: boolean;
+        idDocumentName: any;
+        idDocumentMime: any;
+        status: any;
+        registeredAt: any;
+        createdAt: any;
+        updatedAt: any;
+    }>;
+    updateStatus(id: string, status: 'ACTIVE' | 'INACTIVE', userId: string, reason?: string): Promise<{
+        id: any;
+        repCode: any;
+        fullName: any;
+        phone: any;
+        additionalContact: any;
+        address: any;
+        notes: any;
+        username: any;
+        accountStatus: any;
+        hasIdDocument: boolean;
+        idDocumentName: any;
+        idDocumentMime: any;
+        status: any;
+        registeredAt: any;
+        createdAt: any;
+        updatedAt: any;
+    }>;
+    attachIdDocument(id: string, file: Express.Multer.File, userId: string): Promise<{
+        id: any;
+        repCode: any;
+        fullName: any;
+        phone: any;
+        additionalContact: any;
+        address: any;
+        notes: any;
+        username: any;
+        accountStatus: any;
+        hasIdDocument: boolean;
+        idDocumentName: any;
+        idDocumentMime: any;
+        status: any;
+        registeredAt: any;
+        createdAt: any;
+        updatedAt: any;
+    }>;
+    getIdDocumentFile(id: string): Promise<{
+        fullPath: string;
+        fileName: string;
+        mimeType: string;
+    }>;
+    correctCustomerAttribution(customerId: string, dto: CorrectCustomerAttributionDto, managerUserId: string): Promise<{
+        sales_representative: {
+            id: string;
+            status: import(".prisma/client").$Enums.UserStatus;
+            repCode: string;
+            fullName: string;
+        } | null;
+    } & {
+        id: string;
+        email: string | null;
+        name: string;
+        phone: string;
+        createdAt: Date;
+        updatedAt: Date;
+        customerId: string;
+        businessType: string | null;
+        address: string | null;
+        city: string | null;
+        tinNumber: string | null;
+        creditLimit: number;
+        paymentTermsDays: number;
+        contactPerson: string | null;
+        creditStatus: string;
+        isActive: boolean;
+        portalIsActive: boolean;
+        salesRepresentativeId: string | null;
+        notes: string | null;
+    }>;
+    private sanitizeRep;
+}
