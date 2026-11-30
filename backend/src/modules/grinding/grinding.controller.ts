@@ -1,17 +1,26 @@
 import { Controller, Get, Post, Put, Body, Param, Query, UseGuards, HttpCode, HttpStatus } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
+import { UserRole, RoastLevel } from '@prisma/client';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
+import { RolesGuard } from '../../common/guards/roles.guard';
+import { Roles } from '../../common/decorators/roles.decorator';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { PaginationDto } from '../../common/dto/pagination.dto';
 import { GrindingService } from './grinding.service';
 import { CreateGrindingJobDto } from './dto/create-grinding-job.dto';
 import { StartGrindingJobDto } from './dto/start-grinding-job.dto';
 import { CompleteGrindingJobDto } from './dto/complete-grinding-job.dto';
-import { RoastLevel } from '@prisma/client';
 
 @ApiTags('Grinding')
 @ApiBearerAuth('JWT-auth')
-@UseGuards(JwtAuthGuard)
+@UseGuards(JwtAuthGuard, RolesGuard)
+@Roles(
+  UserRole.GENERAL_MANAGER,
+  UserRole.OPERATIONS_MANAGER,
+  UserRole.HEAD_ROASTER,
+  UserRole.STORE_KEEPER,
+  UserRole.INVENTORY_MANAGER,
+)
 @Controller({ path: 'grinding', version: '1' })
 export class GrindingController {
   constructor(private readonly svc: GrindingService) { }

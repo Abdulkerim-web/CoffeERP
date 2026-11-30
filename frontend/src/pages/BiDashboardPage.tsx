@@ -11,6 +11,7 @@ const COLORS = ['#6366f1','#10b981','#f97316','#f59e0b','#ec4899','#06b6d4','#8b
 const TABS = [
   { id:'overview',    icon:'📊', label:'Overview'   },
   { id:'finance',     icon:'💰', label:'Revenue & Finance' },
+  { id:'coffee-sales',icon:'☕', label:'Coffee Sales & Pricing' },
   { id:'production',  icon:'🔥', label:'Production'  },
   { id:'customers',   icon:'🤝', label:'Customers'   },
   { id:'suppliers',   icon:'🌱', label:'Suppliers'   },
@@ -51,6 +52,7 @@ export default function BiDashboardPage() {
   const [suppliers, setSuppliers] = useState<any[]>([]);
   const [expenses, setExpenses] = useState<any>(null);
   const [orders, setOrders] = useState<any[]>([]);
+  const [coffeeBreakdown, setCoffeeBreakdown] = useState<any>(null);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => { loadAll(); }, []);
@@ -58,7 +60,7 @@ export default function BiDashboardPage() {
   async function loadAll() {
     setLoading(true);
     try {
-      const [dash, tr, inv, cust, supp, exp, ord] = await Promise.allSettled([
+      const [dash, tr, inv, cust, supp, exp, ord, cb] = await Promise.allSettled([
         api.get('/reports/dashboard'),
         api.get('/reports/revenue-trend'),
         api.get('/reports/inventory'),
@@ -66,6 +68,7 @@ export default function BiDashboardPage() {
         api.get('/suppliers'),
         api.get('/expenses/summary'),
         api.get('/reports/sales'),
+        api.get('/reports/coffee-sales-breakdown'),
       ]);
       if (dash.status==='fulfilled') setKpis(dash.value.data?.data ?? dash.value.data);
       if (tr.status==='fulfilled')   setTrend(tr.value.data?.data ?? []);
@@ -74,6 +77,7 @@ export default function BiDashboardPage() {
       if (supp.status==='fulfilled') setSuppliers(supp.value.data?.data?.suppliers ?? supp.value.data?.data ?? []);
       if (exp.status==='fulfilled')  setExpenses(exp.value.data?.data ?? null);
       if (ord.status==='fulfilled')  setOrders(ord.value.data?.data?.orders ?? []);
+      if (cb.status==='fulfilled')   setCoffeeBreakdown(cb.value.data?.data ?? null);
     } finally { setLoading(false); }
   }
 
@@ -347,6 +351,101 @@ export default function BiDashboardPage() {
                     </tr>
                   ))}
                   {!customers.length && <tr><td colSpan={5} style={{ padding:'24px', textAlign:'center', color:'var(--text-muted)' }}>No customers found</td></tr>}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ── Tab: Coffee Sales & Pricing ──────────────────── */}
+      {tab==='coffee-sales' && coffeeBreakdown && (
+        <div style={{ display:'flex', flexDirection:'column', gap:16 }}>
+          <div style={{ display:'grid', gridTemplateColumns:'repeat(auto-fit, minmax(180px, 1fr))', gap:12 }}>
+            <KpiCard icon="📦" label="Total Orders" value={String(coffeeBreakdown.summary?.totalOrders ?? 0)} color="#6366f1"/>
+            <KpiCard icon="⚖️" label="Total Volume Sold" value={`${Number(coffeeBreakdown.summary?.totalVolumeKg ?? 0).toLocaleString()} kg`} color="#10b981"/>
+            <KpiCard icon="💰" label="Line Subtotal" value={`ETB ${Number(coffeeBreakdown.summary?.totalSubtotalETB ?? 0).toLocaleString()}`} color="#f59e0b"/>
+            <KpiCard icon="🧾" label="Total Order Value (incl. VAT)" value={`ETB ${Number(coffeeBreakdown.summary?.totalOrderValueETB ?? 0).toLocaleString()}`} color="#8b5cf6"/>
+          </div>
+
+          <div style={{ display:'grid', gridTemplateColumns:'1fr 1fr', gap:16 }}>
+            <div className="card" style={{ padding:'1.2rem' }}>
+              <div style={{ fontWeight:800, marginBottom:12, fontSize:14 }}>🌍 Sales by Coffee Origin (Revenue ETB vs Volume kg)</div>
+              <ResponsiveContainer width="100%" height={240}>
+                <BarChart data={coffeeBreakdown.byOrigin || []}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.06)"/>
+                  <XAxis dataKey="name" stroke="#64748b" fontSize={11}/>
+                  <YAxis stroke="#64748b" fontSize={11}/>
+                  <Tooltip content={customTooltip}/>
+                  <Bar dataKey="revenueETB" name="Revenue (ETB)" fill="#6366f1" radius={[4,4,0,0]}/>
+                  <Bar dataKey="volumeKg" name="Volume (kg)" fill="#10b981" radius={[4,4,0,0]}/>
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+
+            <div className="card" style={{ padding:'1.2rem' }}>
+              <div style={{ fontWeight:800, marginBottom:12, fontSize:14 }}>🌱 Raw vs Roasted Coffee Revenue</div>
+              <ResponsiveContainer width="100%" height={240}>
+                <BarChart data={coffeeBreakdown.byCategory || []}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.06)"/>
+                  <XAxis dataKey="name" stroke="#64748b" fontSize={11}/>
+                  <YAxis stroke="#64748b" fontSize={11}/>
+                  <Tooltip content={customTooltip}/>
+                  <Bar dataKey="revenueETB" name="Revenue (ETB)" fill="#f59e0b" radius={[4,4,0,0]}/>
+                  <Bar dataKey="volumeKg" name="Volume (kg)" fill="#06b6d4" radius={[4,4,0,0]}/>
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          </div>
+
+          <div style={{ display:'grid', gridTemplateColumns:'repeat(3, 1fr)', gap:16 }}>
+            {[
+              { title: '🔥 By Roast Level', rows: coffeeBreakdown.byRoastLevel || [] },
+              { title: '🫘 By Product Form', rows: coffeeBreakdown.byProductForm || [] },
+              { title: '📦 By Packaging Type', rows: coffeeBreakdown.byPackaging || [] },
+            ].map((panel) => (
+              <div key={panel.title} className="card" style={{ padding:'1.1rem' }}>
+                <div style={{ fontWeight:800, marginBottom:10, fontSize:13.5 }}>{panel.title}</div>
+                {panel.rows.length === 0 ? (
+                  <div style={{ fontSize:12, color:'var(--text-muted)', padding:'12px 0' }}>No roasted sales data yet.</div>
+                ) : (
+                  <div style={{ display:'flex', flexDirection:'column', gap:8 }}>
+                    {panel.rows.map((r: any) => (
+                      <div key={r.name} style={{ display:'flex', justifyContent:'space-between', fontSize:12.5, padding:'6px 8px', borderRadius:6, background:'rgba(255,255,255,0.03)' }}>
+                        <span style={{ fontWeight:700 }}>{String(r.name).replace(/_/g, ' ')}</span>
+                        <span>{r.volumeKg} kg · <strong style={{ color:'#f59e0b' }}>ETB {Number(r.revenueETB).toLocaleString()}</strong></span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+
+          <div className="card" style={{ padding:'1.2rem' }}>
+            <div style={{ fontWeight:800, marginBottom:12, fontSize:14 }}>🏆 Top Selling Coffee Configurations</div>
+            <div style={{ overflowX:'auto' }}>
+              <table style={{ width:'100%', borderCollapse:'collapse', fontSize:13 }}>
+                <thead>
+                  <tr style={{ borderBottom:'1px solid rgba(255,255,255,0.08)' }}>
+                    {['Configuration','Category','Volume (kg)','Avg Price / kg','Revenue (ETB)'].map((h) => (
+                      <th key={h} style={{ padding:'8px 12px', textAlign:'left', color:'var(--text-muted)', fontWeight:700, fontSize:11, textTransform:'uppercase' }}>{h}</th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {(coffeeBreakdown.topConfigurations || []).map((c: any, idx: number) => (
+                    <tr key={idx} style={{ borderBottom:'1px solid rgba(255,255,255,0.04)' }}>
+                      <td style={{ padding:'8px 12px', fontWeight:700 }}>{c.label}</td>
+                      <td style={{ padding:'8px 12px' }}>{c.category}</td>
+                      <td style={{ padding:'8px 12px' }}>{c.volumeKg.toLocaleString()} kg</td>
+                      <td style={{ padding:'8px 12px' }}>ETB {c.avgPricePerKg.toLocaleString()}</td>
+                      <td style={{ padding:'8px 12px', fontWeight:800, color:'#10b981' }}>ETB {c.revenueETB.toLocaleString()}</td>
+                    </tr>
+                  ))}
+                  {!(coffeeBreakdown.topConfigurations || []).length && (
+                    <tr><td colSpan={5} style={{ padding:'24px', textAlign:'center', color:'var(--text-muted)' }}>No coffee sales recorded yet.</td></tr>
+                  )}
                 </tbody>
               </table>
             </div>

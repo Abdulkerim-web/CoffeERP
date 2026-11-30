@@ -102,3 +102,4 @@ END $$;
 -- 5. Indexes on customer_receivables for performance
 CREATE INDEX IF NOT EXISTS "idx_customer_receivables_customerId_status" ON "customer_receivables"("customerId", "status");
 CREATE INDEX IF NOT EXISTS "idx_customer_receivables_dueDate" ON "customer_receivables"("dueDate");
+

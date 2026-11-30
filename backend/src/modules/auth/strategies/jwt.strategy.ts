@@ -35,6 +35,9 @@ export class JwtStrategy extends PassportStrategy(Strategy, 'jwt') {
         role: true,
         status: true,
         department: true,
+        portal_customer: {
+          select: { portalIsActive: true },
+        },
       },
     });
 
@@ -42,6 +45,34 @@ export class JwtStrategy extends PassportStrategy(Strategy, 'jwt') {
       throw new UnauthorizedException('User not found or inactive.');
     }
 
+    // For CUSTOMER-role tokens, validate that portal access is active and an active session exists.
+    // This enforces server-side approval/activation and session revocation for portal accounts.
+    // Non-CUSTOMER (ERP staff) sessions are not checked here — their sessions
+    // are managed via the logout/refresh flow and 15-minute token expiry.
+    if (payload.role === 'CUSTOMER') {
+      if (!user.portal_customer || !user.portal_customer.portalIsActive) {
+        throw new UnauthorizedException(
+          'Customer portal access is not active.',
+        );
+      }
+
+      const activeSession = await this.prisma.session.findFirst({
+        where: {
+          userId: payload.sub,
+          isRevoked: false,
+          expiresAt: { gt: new Date() },
+        },
+        select: { id: true },
+      });
+
+      if (!activeSession) {
+        throw new UnauthorizedException(
+          'Session has been revoked or expired. Please log in again.',
+        );
+      }
+    }
+
     return user;
   }
 }
+

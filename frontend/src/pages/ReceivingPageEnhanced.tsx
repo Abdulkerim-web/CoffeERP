@@ -145,7 +145,7 @@ export default function ReceivingPage() {
           ['Total GRNs', data.length, '📋', '#6366f1'],
           ['Outstanding POs', pos.length, '📄', '#f59e0b'],
           ['Total Bags', totalBags.toLocaleString(), '📦', '#10b981'],
-          ['Net Weight', `${(totalNet / 1000).toFixed(1)}K kg`, '⚖️', '#06b6d4']
+          ['Net Weight', `${Number(totalNet || 0).toLocaleString()} kg`, '⚖️', '#06b6d4']
         ].map(([l, v, i, c]) => (
           <div key={l as string} className="card" style={{ padding: '1rem', borderTop: `3px solid ${c}`, textAlign: 'center' }}>
             <div style={{ fontSize: 20, marginBottom: 4 }}>{i}</div>

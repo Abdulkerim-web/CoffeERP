@@ -1,17 +1,182 @@
-import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
+import { Injectable, NotFoundException, BadRequestException, ConflictException, Optional } from '@nestjs/common';
+import { GreenHandoverStatus, Prisma, UserRole } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { PaginationDto, paginate } from '../../common/dto/pagination.dto';
+import { NotificationsService } from '../notifications/notifications.service';
 
 @Injectable()
 export class RoastingService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() private readonly notifications?: NotificationsService,
+  ) {}
+
+  async getApprovedOrderQueue() {
+    const [orders, yieldStandards] = await Promise.all([
+      this.prisma.order.findMany({
+        where: {
+          status: { in: ['APPROVED', 'IN_PRODUCTION'] },
+        },
+        include: {
+          customers: { select: { id: true, name: true, customerId: true } },
+          order_line_items: {
+            where: { productForm: { not: 'RAW' } },
+            include: {
+              coffee_origins: { select: { id: true, name: true, code: true } },
+              package_sizes: { select: { id: true, name: true, weightKg: true } },
+              packing_materials: { select: { id: true, name: true } },
+              green_handovers: {
+                include: {
+                  storekeeper: { select: { id: true, name: true } },
+                  roaster: { select: { id: true, name: true } },
+                  roasting_job: { select: { id: true, status: true } },
+                },
+                orderBy: { createdAt: 'desc' },
+              },
+            },
+          },
+          roasting_jobs: {
+            where: { status: { not: 'CANCELLED' } },
+            include: {
+              roasting_batches: true,
+              roasting_job_lots: { include: { inventory_lots: { select: { lotNo: true } } } },
+            },
+          },
+          packing_jobs: {
+            where: { status: { not: 'CANCELLED' } },
+          },
+        },
+        orderBy: { approvedAt: 'asc' },
+      }),
+      this.prisma.roastYieldStandard.findMany(),
+    ]);
+
+    const yieldMap = new Map(yieldStandards.map((y) => [y.roastLevel, y.expectedYieldPct]));
+
+    // Collect unique originIds to fetch QC-approved GREEN stock in one query
+    const originIds = Array.from(
+      new Set(orders.flatMap((o) => o.order_line_items.map((li) => li.originId))),
+    );
+
+    const greenLots = originIds.length
+      ? await this.prisma.inventoryLot.findMany({
+          where: {
+            type: 'GREEN',
+            originId: { in: originIds },
+            isActive: true,
+            availableWeightKg: { gt: 0 },
+            OR: [{ receivingRecordId: null }, { receiving_records: { status: 'ACCEPTED' } }],
+          },
+          include: {
+            warehouses: { select: { id: true, name: true, code: true } },
+          },
+          orderBy: { createdAt: 'asc' },
+        })
+      : [];
+
+    const items: any[] = [];
+    for (const order of orders) {
+      for (const li of order.order_line_items) {
+        const reservedKg = Number(li.reservedFromStockKg || 0);
+        const producedKg = Number(li.producedQtyKg || 0);
+        const productionRequiredKg = Number(
+          li.productionRequiredKg > 0
+            ? li.productionRequiredKg
+            : Math.max(0, Number((li.weightKg - reservedKg).toFixed(2))),
+        );
+        const remainingProductionKg = Math.max(
+          0,
+          Number((productionRequiredKg - producedKg).toFixed(2)),
+        );
+
+        // Exclude lines already 100% fulfilled from finished stock or already fully produced
+        if (productionRequiredKg <= 0.05 || remainingProductionKg <= 0.05) {
+          continue;
+        }
+
+        // Enforce Storekeeper -> Head Roaster handover gate:
+        // Only surface demand into Roaster's roast-ready queue once green coffee has been weighed,
+        // handed over, and verified by Head Roaster (VERIFIED or Manager-RESOLVED).
+        const verifiedHandover =
+          (li.green_handovers || []).find(
+            (h: any) =>
+              ['VERIFIED', 'RESOLVED'].includes(h.status) &&
+              (!h.roasting_job || h.roasting_job.status !== 'COMPLETED'),
+          ) ?? null;
+
+        if (!verifiedHandover) {
+          continue;
+        }
+
+        const expectedYieldPct = yieldMap.get(li.roastLevel) ?? 85;
+        const plannedRoastedOutputKg = remainingProductionKg;
+        const plannedGreenInputKg = Number(
+          (plannedRoastedOutputKg / (expectedYieldPct / 100)).toFixed(2),
+        );
+
+        const eligibleLots = greenLots.filter((g) => g.originId === li.originId);
+        const availableGreenKg = Number(
+          eligibleLots.reduce((s, g) => s + g.availableWeightKg, 0).toFixed(2),
+        );
+
+        const existingRoastingJob =
+          order.roasting_jobs.find(
+            (rj) => rj.originId === li.originId && rj.roastLevel === li.roastLevel,
+          ) ?? null;
+
+        const existingPackingJob =
+          order.packing_jobs.find(
+            (pj) =>
+              pj.originId === li.originId &&
+              pj.roastLevel === li.roastLevel &&
+              pj.productForm === li.productForm,
+          ) ?? null;
+
+        items.push({
+          orderId: order.id,
+          orderNo: order.orderNo,
+          orderStatus: order.status,
+          isUrgent: Boolean((order as any).isUrgent),
+          priority: (order as any).priority || 'NORMAL',
+          approvedAt: order.approvedAt,
+          deliveryDate: order.deliveryDate,
+          customer: order.customers,
+          lineItem: li,
+          orderedKg: li.weightKg,
+          reservedFromStockKg: reservedKg,
+          productionRequiredKg,
+          producedQtyKg: producedKg,
+          remainingProductionKg,
+          expectedYieldPct,
+          plannedRoastedOutputKg,
+          plannedGreenInputKg,
+          availableGreenKg,
+          hasEnoughGreen: availableGreenKg >= plannedGreenInputKg,
+          eligibleGreenLots: eligibleLots,
+          existingRoastingJob,
+          existingPackingJob,
+          verifiedHandover,
+        });
+      }
+    }
+
+    // Prioritize URGENT orders first, then oldest approved orders
+    items.sort((a, b) => {
+      const urgDiff = (b.isUrgent ? 1 : 0) - (a.isUrgent ? 1 : 0);
+      if (urgDiff !== 0) return urgDiff;
+      return new Date(a.approvedAt || 0).getTime() - new Date(b.approvedAt || 0).getTime();
+    });
+
+    return items;
+  }
 
   // ═══════════════════════════════════════════════════════════
   //  QUERIES: Jobs, Detail, Eligible Lots, Batches, Stats
   // ═══════════════════════════════════════════════════════════
 
   async findAll(query: PaginationDto & { status?: string; originId?: string }) {
-    const { page = 1, limit = 20 } = query;
+    const page = Number(query.page) || 1;
+    const limit = Number(query.limit) || 20;
     const skip = (page - 1) * limit;
     const where: any = {};
     if (query.status) where.status = query.status;
@@ -58,6 +223,31 @@ export class RoastingService {
         coffee_origins: true,
         machines: true,
         users: { select: { id: true, name: true, email: true } },
+        orders: {
+          select: {
+            id: true,
+            orderNo: true,
+            status: true,
+            isUrgent: true,
+            green_coffee_handovers: {
+              select: {
+                id: true,
+                handoverNo: true,
+                status: true,
+                originId: true,
+                roastLevel: true,
+                dispatchedWeightKg: true,
+                receivedWeightKg: true,
+                weightDifferenceKg: true,
+                toleranceKg: true,
+                discrepancyStatus: true,
+                authorizedWeightKg: true,
+              },
+              orderBy: { createdAt: 'desc' },
+            },
+          },
+        },
+        green_handover: true,
         inventory_lots: {
           include: {
             coffee_origins: true,
@@ -148,7 +338,9 @@ export class RoastingService {
   }
 
   async getBatches(query: PaginationDto & { jobId?: string; status?: string }) {
-    const { page = 1, limit = 20, status, jobId } = query as any;
+    const page = Number((query as any).page) || 1;
+    const limit = Number((query as any).limit) || 20;
+    const { status, jobId } = query as any;
     const skip = (page - 1) * limit;
     const where: any = {};
     if (status) where.status = status;
@@ -275,6 +467,50 @@ export class RoastingService {
       throw new BadRequestException('Target weight must be greater than zero.');
     }
 
+    const orderId = data.orderId || null;
+    let verifiedOrderHandoverId: string | null = null;
+    if (orderId) {
+      const order = await this.prisma.order.findUnique({ where: { id: orderId } });
+      if (!order) throw new NotFoundException('Linked customer order not found.');
+      if (!['APPROVED', 'CONFIRMED', 'IN_PRODUCTION'].includes(order.status)) {
+        throw new BadRequestException(
+          `Order ${order.orderNo} is in status ${order.status}. Only APPROVED or IN_PRODUCTION orders can initiate production.`,
+        );
+      }
+
+      const verifiedHandover = await this.prisma.greenCoffeeHandover.findFirst({
+        where: {
+          orderId,
+          originId,
+          roastLevel: data.roastLevel,
+          status: { in: ['VERIFIED', 'RESOLVED'] },
+        },
+        include: { roasting_job: { select: { id: true, status: true } } },
+        orderBy: { createdAt: 'desc' },
+      });
+      if (!verifiedHandover) {
+        throw new BadRequestException(
+          `Cannot create roasting job for order ${order.orderNo} before Storekeeper green coffee handover and Head Roaster receipt verification are completed.`,
+        );
+      }
+      verifiedOrderHandoverId = verifiedHandover.id;
+
+      const duplicate = await this.prisma.roastingJob.findFirst({
+        where: {
+          orderId,
+          originId,
+          roastLevel: data.roastLevel,
+          status: { not: 'CANCELLED' },
+          OR: [{ greenHandoverId: verifiedHandover.id }, { greenHandoverId: null }],
+        },
+      });
+      if (duplicate) {
+        throw new ConflictException(
+          `A production roasting job (${duplicate.jobNo}) already exists for order ${order.orderNo}.`,
+        );
+      }
+    }
+
     // Determine normalized lot allocations
     let rawLots: { lotId: string; quantityKg: number }[] = [];
     if (Array.isArray(data.lots) && data.lots.length > 0) {
@@ -380,6 +616,8 @@ export class RoastingService {
         const job = await tx.roastingJob.create({
           data: {
             jobNo,
+            orderId,
+            greenHandoverId: verifiedOrderHandoverId,
             assignedRoasterId,
             originId,
             lotId: rawLots[0].lotId,
@@ -410,7 +648,7 @@ export class RoastingService {
         }
 
         // Return full job details
-        return tx.roastingJob.findUnique({
+        const createdJob = await tx.roastingJob.findUnique({
           where: { id: job.id },
           include: {
             coffee_origins: true,
@@ -426,15 +664,18 @@ export class RoastingService {
             },
           },
         });
-      });
+        return createdJob;
+      }, { timeout: 25000 });
     }
 
     // Fallback: create scheduled job without initial lots (to be assigned later)
     const count = await this.prisma.roastingJob.count();
     const jobNo = `RJ-${new Date().getFullYear()}-${String(count + 1).padStart(3, '0')}`;
-    return this.prisma.roastingJob.create({
+    const createdNoLotJob = await this.prisma.roastingJob.create({
       data: {
         jobNo,
+        orderId,
+        greenHandoverId: verifiedOrderHandoverId,
         assignedRoasterId,
         originId,
         lotId: data.lotId || '',
@@ -451,6 +692,17 @@ export class RoastingService {
         users: { select: { name: true } },
       },
     });
+    if (this.notifications) {
+      await this.notifications.notifyRolesIdempotent({
+        roles: [UserRole.HEAD_ROASTER],
+        type: 'ORDER',
+        title: `New Roasting Job Scheduled — ${createdNoLotJob.jobNo}`,
+        message: `${origin.name} (${data.roastLevel}) · ${targetWeightKg} kg scheduled. Assign green coffee lots before starting.`,
+        entityType: 'ROASTING_JOB',
+        entityId: createdNoLotJob.id,
+      }).catch(() => {});
+    }
+    return createdNoLotJob;
   }
 
   // ═══════════════════════════════════════════════════════════
@@ -470,41 +722,150 @@ export class RoastingService {
       throw new BadRequestException(`Cannot start batch for a ${job.status} roasting job.`);
     }
 
+    // Backend-enforced Roasting Eligibility Gate for order-backed and handover-backed (reserve) production
+    if (job.greenHandoverId && !job.orderId) {
+      const handover = job.green_handover;
+      if (!handover || !['VERIFIED', 'RESOLVED'].includes(handover.status)) {
+        throw new BadRequestException(
+          `Cannot start reserve roasting job ${job.jobNo}: green coffee handover ${handover?.handoverNo || job.greenHandoverId} is in status "${handover?.status || 'MISSING'}" and must be VERIFIED or RESOLVED first.`,
+        );
+      }
+    }
+
+    if (job.orderId) {
+      const ord = job.orders;
+      if (!ord || !['APPROVED', 'CONFIRMED', 'IN_PRODUCTION'].includes(ord.status)) {
+        throw new BadRequestException(
+          `Cannot start roasting: linked order ${ord?.orderNo || job.orderId} is in status "${ord?.status || 'UNKNOWN'}".`,
+        );
+      }
+
+      const handover = job.green_handover;
+      if (!handover) {
+        const latestOrderHandover = (ord.green_coffee_handovers || []).find(
+          (h: any) => h.originId === job.originId && h.roastLevel === job.roastLevel,
+        );
+        if (!latestOrderHandover) {
+          throw new BadRequestException(
+            `Cannot start roasting for ${ord.orderNo} before Storekeeper prepares, weighs, and dispatches green coffee.`,
+          );
+        }
+        if (latestOrderHandover.status === 'DISPATCHED') {
+          throw new BadRequestException(
+            `Cannot start roasting for ${ord.orderNo}: handover ${latestOrderHandover.handoverNo} is awaiting Head Roaster independent weighing & verification.`,
+          );
+        }
+        if (latestOrderHandover.status === 'DISCREPANCY') {
+          throw new BadRequestException(
+            `Cannot start roasting for ${ord.orderNo}: weight discrepancy on ${latestOrderHandover.handoverNo} remains unresolved.`,
+          );
+        }
+        throw new BadRequestException(
+          `Cannot start roasting for ${ord.orderNo}: no verified green coffee handover is linked (latest status: ${latestOrderHandover.status}).`,
+        );
+      }
+
+      if (!['VERIFIED', 'RESOLVED'].includes(handover.status)) {
+        throw new BadRequestException(
+          `Cannot start roasting for ${ord.orderNo}: green coffee handover ${handover.handoverNo} is in status "${handover.status}" and must be VERIFIED or RESOLVED first.`,
+        );
+      }
+    }
+
+    const activeBatch = job.roasting_batches?.find((b: any) => b.status === 'IN_PROGRESS');
+    if (activeBatch) {
+      throw new ConflictException(`Roasting job ${job.jobNo} already has an active batch (${activeBatch.batchNo}) in progress.`);
+    }
+
+    const allocatedLots = job.roasting_job_lots || [];
+    if (allocatedLots.length === 0) {
+      throw new BadRequestException(`Cannot start batch for ${job.jobNo}: no QC-approved green coffee lots have been assigned yet.`);
+    }
+
+    const totalAllocatedKg = allocatedLots.reduce((sum: number, jl: any) => sum + Number(jl.quantityKg || 0), 0);
+
     // Determine input weight
     const greenInputKg = Number(data.greenInputKg || job.targetWeightKg);
     if (!Number.isFinite(greenInputKg) || greenInputKg <= 0) {
       throw new BadRequestException('Green coffee input quantity must be greater than zero.');
     }
+    if (greenInputKg > totalAllocatedKg + 0.05) {
+      throw new BadRequestException(
+        `Green coffee input (${greenInputKg} kg) cannot exceed reserved lot allocation (${totalAllocatedKg.toFixed(2)} kg).`,
+      );
+    }
 
-    const count = await this.prisma.roastingBatch.count();
-    const batchNo = `RB-${new Date().getFullYear()}-${String(count + 1).padStart(3, '0')}`;
-
-    await this.prisma.roastingJob.update({
-      where: { id: jobId },
-      data: { status: 'IN_PROGRESS' },
+    // Generate collision-safe batchNo (avoid count() collisions with DEMO-RB-* rows)
+    const year = new Date().getFullYear();
+    const prefix = `RB-${year}-`;
+    const lastBatch = await this.prisma.roastingBatch.findFirst({
+      where: { batchNo: { startsWith: prefix } },
+      orderBy: { batchNo: 'desc' },
+      select: { batchNo: true },
     });
+    const lastSeq = lastBatch ? parseInt(lastBatch.batchNo.replace(prefix, ''), 10) || 0 : 0;
+    const batchNo = `${prefix}${String(lastSeq + 1).padStart(3, '0')}`;
 
-    return this.prisma.roastingBatch.create({
-      data: {
-        batchNo,
-        roastingJobId: jobId,
-        roastLevel: (data.roastLevel || job.roastLevel) as any,
-        greenInputKg,
-        temperature: data.temperature || null,
-        durationMinutes: data.durationMinutes || null,
-        status: 'IN_PROGRESS',
-        notes: data.notes || null,
-        startedAt: new Date(),
-      },
-      include: {
-        roasting_jobs: {
-          include: {
-            coffee_origins: true,
-            machines: true,
+    return this.prisma.$transaction(async (tx) => {
+      await tx.roastingJob.update({
+        where: { id: jobId },
+        data: { status: 'IN_PROGRESS' },
+      });
+
+      if (job.orderId) {
+        const orderTransition = await tx.order.updateMany({
+          where: { id: job.orderId, status: 'APPROVED' },
+          data: { status: 'IN_PRODUCTION' },
+        });
+        if (
+          orderTransition.count > 0 &&
+          typeof tx.order.findUnique === 'function' &&
+          this.notifications?.notifyCustomerByCustomerId
+        ) {
+          const ord = await tx.order.findUnique({
+            where: { id: job.orderId },
+            select: { id: true, orderNo: true, customerId: true },
+          });
+          if (ord) {
+            await this.notifications.notifyCustomerByCustomerId({
+              customerId: ord.customerId,
+              type: 'ORDER',
+              priority: 'MEDIUM',
+              actionRequired: false,
+              category: 'PRODUCTION',
+              dedupeKey: `cust-order-in-production-${ord.id}`,
+              title: `Roasting Started — ${ord.orderNo}`,
+              message: `Your coffee order ${ord.orderNo} has entered roasting production.`,
+              entityType: 'Order',
+              entityId: ord.id,
+              tx,
+            });
+          }
+        }
+      }
+
+      return tx.roastingBatch.create({
+        data: {
+          batchNo,
+          roastingJobId: jobId,
+          roastLevel: (data.roastLevel || job.roastLevel) as any,
+          greenInputKg,
+          temperature: data.temperature || null,
+          durationMinutes: data.durationMinutes || null,
+          status: 'IN_PROGRESS',
+          notes: data.notes || null,
+          startedAt: new Date(),
+        },
+        include: {
+          roasting_jobs: {
+            include: {
+              coffee_origins: true,
+              machines: true,
+            },
           },
         },
-      },
-    });
+      });
+    }, { timeout: 25000 });
   }
 
   /**
@@ -525,6 +886,7 @@ export class RoastingService {
     const batch = await this.prisma.roastingBatch.findUnique({
       where: { id: batchId },
       include: {
+        output_lot: { include: { warehouses: true } },
         roasting_jobs: {
           include: {
             roasting_job_lots: {
@@ -544,7 +906,19 @@ export class RoastingService {
     });
 
     if (!batch) throw new NotFoundException('Roasting batch not found');
-    if (batch.status === 'COMPLETED') throw new BadRequestException('Batch already completed');
+    if (batch.status === 'CANCELLED') {
+      throw new BadRequestException('Cannot complete a cancelled roasting batch.');
+    }
+
+    // Idempotent handling: if already completed with a linked output lot, return the existing completion result
+    if (batch.status === 'COMPLETED') {
+      if (!batch.outputLotId || !batch.output_lot) {
+        throw new ConflictException(
+          `Batch ${batch.batchNo} is marked COMPLETED but has no linked roasted output lot. Please reconcile before retrying.`,
+        );
+      }
+      return this.buildCompletedBatchPayload(batch, batch.output_lot, [], false, undefined, true);
+    }
 
     const roastedOutputKg = Number(body.roastedOutputKg);
     if (!Number.isFinite(roastedOutputKg) || roastedOutputKg <= 0) {
@@ -595,7 +969,7 @@ export class RoastingService {
       throw new BadRequestException('No suitable warehouse found for roasted coffee output registration.');
     }
 
-    return this.prisma.$transaction(async (tx) => {
+    const result = await this.prisma.$transaction(async (tx) => {
       // 1. Atomic status claim: prevents concurrent double-completion
       const statusUpdate = await tx.roastingBatch.updateMany({
         where: {
@@ -614,8 +988,30 @@ export class RoastingService {
       });
 
       if (statusUpdate.count === 0) {
-        throw new BadRequestException(
-          `Batch ${batch.batchNo} has already been completed by another request.`,
+        const concurrentBatch = await tx.roastingBatch.findUnique({
+          where: { id: batchId },
+          include: {
+            output_lot: { include: { warehouses: true } },
+            roasting_jobs: { include: { coffee_origins: true } },
+          },
+        });
+        if (concurrentBatch?.status === 'COMPLETED' && concurrentBatch.output_lot) {
+          return {
+            alreadyCompleted: true,
+            linkedOrderInfo: null,
+            batchInfo: null,
+            payload: this.buildCompletedBatchPayload(
+              concurrentBatch,
+              concurrentBatch.output_lot,
+              [],
+              false,
+              undefined,
+              true,
+            ),
+          };
+        }
+        throw new ConflictException(
+          `Batch ${batch.batchNo} has already been completed or modified by another request.`,
         );
       }
 
@@ -694,9 +1090,34 @@ export class RoastingService {
         );
       }
 
-      // 3. Create roasted coffee inventory lot
-      const outputLotCount = await tx.inventoryLot.count();
-      const outputLotNo = `LOT-${new Date().getFullYear()}-${String(outputLotCount + 1).padStart(4, '0')}`;
+      // 3. Reconcile actual roasted output between Customer Demand and Reserve Replenishment
+      const jobCustomerTarget = Number(batch.roasting_jobs.customerTargetKg || 0);
+      const jobReserveTarget = Number(batch.roasting_jobs.reserveTargetKg || 0);
+      const effectiveCustomerTarget =
+        jobCustomerTarget > 0
+          ? jobCustomerTarget
+          : batch.roasting_jobs.orderId
+            ? Math.max(0, Number(batch.roasting_jobs.targetWeightKg || roastedOutputKg) - jobReserveTarget)
+            : 0;
+      const customerProducedKg = Number(Math.min(roastedOutputKg, effectiveCustomerTarget).toFixed(2));
+      const reserveProducedKg = Number(Math.max(0, roastedOutputKg - customerProducedKg).toFixed(2));
+
+      // Create roasted coffee inventory lot (only actual physical output, never phantom stock)
+      const lotPrefix = `LOT-${new Date().getFullYear()}-`;
+      const lastLot =
+        typeof tx.inventoryLot.findFirst === 'function'
+          ? await tx.inventoryLot.findFirst({
+              where: { lotNo: { startsWith: lotPrefix } },
+              orderBy: { lotNo: 'desc' },
+              select: { lotNo: true },
+            })
+          : null;
+      const lastLotSeq = lastLot?.lotNo
+        ? parseInt(lastLot.lotNo.replace(lotPrefix, ''), 10) || 0
+        : typeof tx.inventoryLot.count === 'function'
+          ? await tx.inventoryLot.count()
+          : 0;
+      const outputLotNo = `${lotPrefix}${String(lastLotSeq + 1).padStart(4, '0')}`;
 
       const inputGrades = jobLots.map((jl) => jl.inventory_lots.grade).filter(Boolean);
       const lowestGrade = this.determineLowestGrade(inputGrades);
@@ -710,10 +1131,13 @@ export class RoastingService {
           roastLevel: batch.roastLevel,
           grade: lowestGrade as any,
           totalWeightKg: roastedOutputKg,
-          availableWeightKg: roastedOutputKg,
+          availableWeightKg: 0, // Held in Roaster custody until Storekeeper accepts receipt
           reservedWeightKg: 0,
           isActive: true,
-          notes: `Roasted from batch ${batch.batchNo}. Input: ${batch.greenInputKg} kg, Output: ${roastedOutputKg} kg, Yield: ${yieldPercent}%, Loss: ${roastLossKg} kg (${lossPercent}%). Source green lots: ${deductionDetails.map((d) => d.lotNo).join(', ')}`,
+          isReserveStock: false,
+          reserveAllocatedKg: 0,
+          custodyStatus: 'ROASTED_WITH_ROASTER' as any,
+          notes: `Roasted from batch ${batch.batchNo}. Input: ${batch.greenInputKg} kg, Output: ${roastedOutputKg} kg (Planned Customer: ${customerProducedKg} kg, Reserve: ${reserveProducedKg} kg), Yield: ${yieldPercent}%, Loss: ${roastLossKg} kg (${lossPercent}%). Source green lots: ${deductionDetails.map((d) => d.lotNo).join(', ')}`,
         },
       });
 
@@ -725,7 +1149,7 @@ export class RoastingService {
           quantity: roastedOutputKg,
           balanceAfter: roastedOutputKg,
           reference: `Roasting Batch: ${batch.batchNo}`,
-          notes: `Roasted coffee produced. Green input: ${batch.greenInputKg} kg, Yield: ${yieldPercent}%, Loss: ${roastLossKg} kg`,
+          notes: `Roasted coffee produced. Green input: ${batch.greenInputKg} kg, Customer: ${customerProducedKg} kg, Reserve: ${reserveProducedKg} kg, Yield: ${yieldPercent}%, Loss: ${roastLossKg} kg`,
         },
       });
 
@@ -739,17 +1163,60 @@ export class RoastingService {
         },
       });
 
-      // 6. Complete roasting job
+      // 6. Complete roasting job & track separate customer vs reserve output progress
       await tx.roastingJob.update({
         where: { id: batch.roastingJobId },
-        data: { status: 'COMPLETED' },
+        data: {
+          status: 'COMPLETED',
+          customerProducedKg,
+          reserveProducedKg,
+        },
       });
 
-      // 7. Notify managers if abnormal loss occurred
+      let linkedOrderInfo: {
+        orderId: string;
+        orderNo: string;
+        isUrgent: boolean;
+        remainingShortfallKg: number;
+      } | null = null;
+
+      if (batch.roasting_jobs.orderId) {
+        const linkedOrder = await tx.order.findUnique({
+          where: { id: batch.roasting_jobs.orderId },
+          include: { order_line_items: true },
+        });
+        if (linkedOrder) {
+          const matchingLine = linkedOrder.order_line_items.find(
+            (li) =>
+              li.originId === batch.roasting_jobs.originId &&
+              li.roastLevel === batch.roastLevel &&
+              li.productForm !== 'RAW',
+          );
+          let remainingShortfallKg = 0;
+          if (matchingLine) {
+            const reqProd =
+              matchingLine.productionRequiredKg > 0
+                ? matchingLine.productionRequiredKg
+                : Math.max(0, matchingLine.weightKg - Number(matchingLine.reservedFromStockKg || 0));
+            remainingShortfallKg = Math.max(0, Number((reqProd - customerProducedKg).toFixed(2)));
+          }
+          if (remainingShortfallKg <= 0.05) {
+            await this.notifications?.resolveActionableNotifications('Order', linkedOrder.id, tx);
+          }
+          linkedOrderInfo = {
+            orderId: linkedOrder.id,
+            orderNo: linkedOrder.orderNo,
+            isUrgent: Boolean(linkedOrder.isUrgent),
+            remainingShortfallKg,
+          };
+        }
+      }
+
+      // 7. Notify managers & roaster if abnormal loss occurred
       if (isAbnormalLoss && yieldStandard) {
         const managers = await tx.user.findMany({
           where: {
-            role: { in: ['GENERAL_MANAGER', 'OPERATIONS_MANAGER'] },
+            role: { in: ['GENERAL_MANAGER', 'OPERATIONS_MANAGER', 'HEAD_ROASTER'] },
             status: 'ACTIVE',
           },
           select: { id: true },
@@ -760,9 +1227,13 @@ export class RoastingService {
             data: {
               userId: manager.id,
               type: 'STOCK_ALERT',
+              priority: 'HIGH',
+              actionRequired: true,
+              category: 'PRODUCTION',
+              dedupeKey: `roast-loss-${batchId}`,
               title: 'Abnormal Roasting Loss Detected',
               message: `Batch ${batch.batchNo} yield ${yieldPercent.toFixed(2)}% is below minimum ${yieldStandard.minYieldPct}% for ${batch.roastLevel} roast. Loss: ${lossPercent.toFixed(2)}%.`,
-              entityType: 'roasting_batch',
+              entityType: 'ROASTING_BATCH',
               entityId: batchId,
             },
           });
@@ -770,28 +1241,145 @@ export class RoastingService {
       }
 
       return {
-        success: true,
-        batch: updatedBatch,
-        yieldPercent: Math.round(yieldPercent * 10) / 10,
-        roastLossKg,
-        lossPercent,
-        greenInputKg: batch.greenInputKg,
-        roastedOutputKg,
-        outputLot: {
-          id: outputLot.id,
-          lotNo: outputLot.lotNo,
-          weightKg: roastedOutputKg,
+        alreadyCompleted: false,
+        linkedOrderInfo,
+        batchInfo: {
+          batchNo: batch.batchNo,
+          greenInputKg: batch.greenInputKg,
           roastLevel: batch.roastLevel,
-          origin: batch.roasting_jobs.coffee_origins.name,
+          originName: batch.roasting_jobs.coffee_origins.name,
         },
-        deductionDetails,
-        isAbnormalLoss,
-        expectedYield: yieldStandard?.expectedYieldPct,
-        message: isAbnormalLoss
+        payload: this.buildCompletedBatchPayload(
+          updatedBatch,
+          outputLot,
+          deductionDetails,
+          Boolean(isAbnormalLoss),
+          yieldStandard?.expectedYieldPct,
+          false,
+        ),
+      };
+    }, { maxWait: 10000, timeout: 45000 });
+
+    // 8. Notify Roaster & Packaging/Inventory roles cleanly post-commit without blocking the HTTP response
+    const notifications = this.notifications;
+    if (notifications && !result.alreadyCompleted && result.batchInfo) {
+      const { linkedOrderInfo, batchInfo } = result;
+      const notificationTasks: Promise<unknown>[] = [
+        notifications.notifyRolesIdempotent({
+          roles: [UserRole.HEAD_ROASTER],
+          type: 'GENERAL',
+          actionRequired: true,
+          category: 'PRODUCTION',
+          dedupeKey: `roast-send-handover-${batchId}`,
+          title: `Roasting Batch Completed — ${batchInfo.batchNo} (Send to Storekeeper)`,
+          message: `${batchInfo.originName} (${batchInfo.roastLevel}): ${batchInfo.greenInputKg} kg green → ${roastedOutputKg} kg roasted (${yieldPercent}% yield, Lot ${result.payload.outputLot.lotNo}). Weigh and send roasted coffee to Storekeeper.`,
+          entityType: 'ROASTING_BATCH',
+          entityId: batchId,
+        }).catch(() => {}),
+      ];
+
+      if (linkedOrderInfo && linkedOrderInfo.remainingShortfallKg > 0.05) {
+        notificationTasks.push(
+          notifications.notifyManagersEvent({
+            type: 'STOCK_ALERT',
+            priority: 'HIGH',
+            actionRequired: true,
+            category: 'PRODUCTION',
+            dedupeKey: `roast-shortfall-${linkedOrderInfo.orderId}-${batchId}`,
+            title: `Production Output Shortfall — ${linkedOrderInfo.orderNo}`,
+            message: `Batch ${batchInfo.batchNo} produced ${roastedOutputKg} kg, leaving ${linkedOrderInfo.remainingShortfallKg} kg remaining production demand on ${linkedOrderInfo.orderNo}.`,
+            entityType: 'Order',
+            entityId: linkedOrderInfo.orderId,
+          }).catch(() => {}),
+        );
+      }
+
+      // Standalone reserve replenishment completion / shortfall notification
+      const jobReserveTarget = Number(batch.roasting_jobs.reserveTargetKg || 0);
+      if (!linkedOrderInfo && jobReserveTarget > 0) {
+        const reserveShortfall = Math.max(0, Number((jobReserveTarget - roastedOutputKg).toFixed(2)));
+        notificationTasks.push(
+          notifications.notifyRolesIdempotent({
+            roles: [UserRole.STORE_KEEPER, UserRole.INVENTORY_MANAGER],
+            type: reserveShortfall > 0.05 ? 'STOCK_ALERT' : 'GENERAL',
+            priority: reserveShortfall > 0.05 ? 'HIGH' : 'MEDIUM',
+            actionRequired: reserveShortfall > 0.05,
+            category: 'INVENTORY',
+            dedupeKey: `reserve-roast-done-${batchId}`,
+            title:
+              reserveShortfall > 0.05
+                ? `Reserve Replenishment Partial — ${batchInfo.originName} (${reserveShortfall} kg shortfall)`
+                : `Reserve Replenishment Completed — ${batchInfo.originName} (+${roastedOutputKg} kg)`,
+            message:
+              reserveShortfall > 0.05
+                ? `Batch ${batchInfo.batchNo} produced ${roastedOutputKg} kg against ${jobReserveTarget} kg reserve target for ${batchInfo.originName} (${batchInfo.roastLevel}). Remaining shortfall: ${reserveShortfall} kg.`
+                : `Batch ${batchInfo.batchNo} produced ${roastedOutputKg} kg of ${batchInfo.originName} (${batchInfo.roastLevel}) into Lot ${result.payload.outputLot.lotNo} for fresh roasted reserve.`,
+            entityType: 'INVENTORYLOT',
+            entityId: result.payload.outputLot.id,
+          }).catch(() => {}),
+        );
+      }
+
+      // Allow fast/local notifications to settle immediately, but cap wait at 1.5s so remote DB latency never times out the HTTP response
+      const dispatchPromise = Promise.allSettled(notificationTasks);
+      let timer: NodeJS.Timeout | undefined;
+      await Promise.race([
+        dispatchPromise,
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, 1500);
+          if (typeof timer.unref === 'function') timer.unref();
+        }),
+      ]);
+      if (timer) clearTimeout(timer);
+    }
+
+    return result.payload;
+  }
+
+  private buildCompletedBatchPayload(
+    batch: any,
+    outputLot: any,
+    deductionDetails: { lotNo: string; lotId: string; quantityKg: number; origin: string }[],
+    isAbnormalLoss: boolean,
+    expectedYield: number | undefined,
+    alreadyCompleted: boolean,
+  ) {
+    const greenInputKg = Number(batch.greenInputKg || 0);
+    const roastedOutputKg = Number(batch.roastedOutputKg ?? outputLot.totalWeightKg ?? 0);
+    const roastLossKg = Number((greenInputKg - roastedOutputKg).toFixed(2));
+    const yieldPercent =
+      batch.yieldPercent != null
+        ? Number(batch.yieldPercent)
+        : greenInputKg > 0
+          ? Number(((roastedOutputKg / greenInputKg) * 100).toFixed(2))
+          : 0;
+    const lossPercent = greenInputKg > 0 ? Number(((roastLossKg / greenInputKg) * 100).toFixed(2)) : 0;
+
+    return {
+      success: true,
+      alreadyCompleted,
+      batch,
+      yieldPercent: Math.round(yieldPercent * 10) / 10,
+      roastLossKg,
+      lossPercent,
+      greenInputKg,
+      roastedOutputKg,
+      outputLot: {
+        id: outputLot.id,
+        lotNo: outputLot.lotNo,
+        weightKg: Number(outputLot.totalWeightKg ?? roastedOutputKg),
+        roastLevel: batch.roastLevel,
+        origin: batch.roasting_jobs?.coffee_origins?.name,
+      },
+      deductionDetails,
+      isAbnormalLoss,
+      expectedYield,
+      message: alreadyCompleted
+        ? `Batch ${batch.batchNo} was already completed (${roastedOutputKg} kg roasted stock registered in ${outputLot.lotNo}).`
+        : isAbnormalLoss
           ? 'Batch completed with abnormal loss. Manager notification sent.'
           : 'Batch completed successfully and registered in roasted inventory.',
-      };
-    });
+    };
   }
 
   // ═══════════════════════════════════════════════════════════
@@ -915,77 +1503,449 @@ export class RoastingService {
         })),
         totalQuantity: lots.reduce((sum, l) => sum + l.quantityKg, 0),
       };
-    });
+    }, { timeout: 25000 });
   }
 
   /**
-   * Cancel a roasting job and atomically release all reserved green coffee.
+   * Cancel a roasting job, atomically & float-safely release reserved green coffee,
+   * synchronize the linked GreenCoffeeHandover to CANCELLED (preserving audit history),
+   * and notify Storekeeper + Inventory Manager so green coffee can be re-prepared & resent.
    */
-  async cancelRoastingJob(jobId: string) {
+  async cancelRoastingJob(jobId: string, cancelledById?: string, reason?: string) {
+    const roundKg = (v: number) => Number(Number(v || 0).toFixed(2));
+    const cleanReason = reason?.trim() || 'Cancelled from roasting queue';
+
     const job = await this.prisma.roastingJob.findUnique({
       where: { id: jobId },
       include: {
         roasting_job_lots: { include: { inventory_lots: true } },
         roasting_batches: true,
+        coffee_origins: { select: { id: true, name: true } },
+        orders: { select: { id: true, orderNo: true } },
+        green_handover: {
+          select: {
+            id: true,
+            handoverNo: true,
+            status: true,
+            storekeeperId: true,
+            orderId: true,
+            reserveTargetRoastedKg: true,
+          },
+        },
       },
     });
 
     if (!job) throw new NotFoundException('Roasting job not found');
-    if (job.status === 'COMPLETED') throw new BadRequestException('Cannot cancel completed roasting job');
+    if (job.status === 'COMPLETED') {
+      throw new BadRequestException('Cannot cancel a completed roasting job.');
+    }
+    if (job.status === 'CANCELLED') {
+      throw new BadRequestException(`Roasting job ${job.jobNo} has already been cancelled.`);
+    }
     if (job.roasting_batches.some((b) => b.status === 'IN_PROGRESS' || b.status === 'COMPLETED')) {
-      throw new BadRequestException('Cannot cancel job with active or completed batches');
+      throw new BadRequestException('Cannot cancel a roasting job after a roasting batch has started or completed.');
     }
 
-    return this.prisma.$transaction(async (tx) => {
-      const statusUpdate = await tx.roastingJob.updateMany({
-        where: {
-          id: jobId,
-          status: { notIn: ['CANCELLED', 'COMPLETED'] },
-        },
-        data: { status: 'CANCELLED' },
-      });
-
-      if (statusUpdate.count === 0) {
-        const currentJob = await tx.roastingJob.findUnique({
-          where: { id: jobId },
-          select: { status: true, jobNo: true },
-        });
-        if (currentJob?.status === 'CANCELLED') {
-          throw new BadRequestException(`Roasting job ${job.jobNo} has already been cancelled.`);
-        }
-        throw new BadRequestException('Cannot cancel roasting job');
-      }
-
-      // Release reserved inventory
-      for (const assignment of job.roasting_job_lots) {
-        await tx.inventoryLot.update({
-          where: { id: assignment.inventoryLotId },
+    const txResult = await this.prisma.$transaction(
+      async (tx) => {
+        const statusUpdate = await tx.roastingJob.updateMany({
+          where: {
+            id: jobId,
+            status: { notIn: ['CANCELLED', 'COMPLETED'] },
+          },
           data: {
-            availableWeightKg: { increment: assignment.quantityKg },
-            reservedWeightKg: { decrement: assignment.quantityKg },
+            status: 'CANCELLED',
+            notes: `${job.notes ? `${job.notes}\n` : ''}[CANCELLED ${new Date().toISOString()}] ${cleanReason}`,
           },
         });
+
+        if (statusUpdate.count === 0) {
+          const currentJob = await tx.roastingJob.findUnique({
+            where: { id: jobId },
+            select: { status: true, jobNo: true },
+          });
+          if (currentJob?.status === 'CANCELLED') {
+            throw new BadRequestException(`Roasting job ${job.jobNo} has already been cancelled.`);
+          }
+          throw new BadRequestException('Cannot cancel roasting job in its current state.');
+        }
+
+        // Release reserved green coffee float-safely (prevents IEEE-754 negative drift violating check_reserved_weight_non_negative)
+        let totalReleasedKg = 0;
+        const releasedLots: { lotId: string; lotNo: string; releasedKg: number }[] = [];
+
+        for (const assignment of job.roasting_job_lots) {
+          const liveLot = await tx.inventoryLot.findUnique({
+            where: { id: assignment.inventoryLotId },
+            select: { id: true, lotNo: true, totalWeightKg: true, availableWeightKg: true, reservedWeightKg: true },
+          });
+          if (!liveLot) continue;
+
+          const currentReserved = Math.max(0, Number(liveLot.reservedWeightKg || 0));
+          const currentAvailable = Math.max(0, Number(liveLot.availableWeightKg || 0));
+          const totalPhysical = Math.max(0, Number(liveLot.totalWeightKg || 0));
+
+          const maxReleasableFromPhysical = Math.max(0, roundKg(totalPhysical - currentAvailable));
+          const releaseQty = roundKg(
+            Math.min(Number(assignment.quantityKg || 0), currentReserved, maxReleasableFromPhysical),
+          );
+
+          const newReserved = roundKg(Math.max(0, currentReserved - releaseQty));
+          const newAvailable = roundKg(Math.min(totalPhysical, currentAvailable + releaseQty));
+
+          await tx.inventoryLot.update({
+            where: { id: liveLot.id },
+            data: {
+              availableWeightKg: newAvailable,
+              reservedWeightKg: newReserved,
+            },
+          });
+
+          if (releaseQty > 0) {
+            totalReleasedKg = roundKg(totalReleasedKg + releaseQty);
+            releasedLots.push({ lotId: liveLot.id, lotNo: liveLot.lotNo, releasedKg: releaseQty });
+
+            await tx.inventoryLedger.create({
+              data: {
+                lotId: liveLot.id,
+                type: 'ADJUSTMENT',
+                quantity: releaseQty,
+                balanceAfter: totalPhysical,
+                reference: `Roasting Cancel: ${job.jobNo}`,
+                notes: `Released ${releaseQty.toFixed(2)} kg reserved green coffee back to available stock on cancellation of ${job.jobNo}${job.green_handover ? ` (Handover ${job.green_handover.handoverNo})` : ''}. Reason: ${cleanReason}`,
+              },
+            });
+          }
+        }
+
+        await tx.roastingJobLot.deleteMany({ where: { roastingJobId: jobId } });
+
+        // Synchronize linked GreenCoffeeHandover so Storekeeper can re-prepare & resend a fresh handover
+        if (job.greenHandoverId && job.green_handover && job.green_handover.status !== GreenHandoverStatus.CANCELLED) {
+          await tx.greenCoffeeHandover.update({
+            where: { id: job.greenHandoverId },
+            data: {
+              status: GreenHandoverStatus.CANCELLED,
+              resolutionOutcome: 'CANCELLED_BY_ROASTER',
+              resolvedById: cancelledById || null,
+              resolvedAt: new Date(),
+              resolutionNotes: `Cancelled at roasting (${job.jobNo}): ${cleanReason}. ${totalReleasedKg.toFixed(2)} kg green coffee released to Storekeeper.`,
+            },
+          });
+        }
+
+        await tx.auditLog.create({
+          data: {
+            userId: cancelledById || null,
+            action: 'UPDATE',
+            entityType: 'RoastingJob',
+            entityId: job.id,
+            entityNo: job.jobNo,
+            oldValues: {
+              status: job.status,
+              handoverNo: job.green_handover?.handoverNo || null,
+              handoverStatus: job.green_handover?.status || null,
+            },
+            newValues: {
+              status: 'CANCELLED',
+              handoverStatus: job.greenHandoverId ? 'CANCELLED' : null,
+              releasedQuantityKg: totalReleasedKg,
+              releasedLots,
+              reason: cleanReason,
+            },
+            notes: `Roasting job ${job.jobNo} cancelled (${cleanReason}). Released ${totalReleasedKg.toFixed(2)} kg green coffee.`,
+          },
+        });
+
+        const cancelledJob = await tx.roastingJob.findUnique({
+          where: { id: jobId },
+          include: { coffee_origins: true },
+        });
+
+        return {
+          cancelledJob: cancelledJob!,
+          totalReleasedKg,
+          releasedLots,
+        };
+      },
+      { isolationLevel: Prisma.TransactionIsolationLevel.Serializable, maxWait: 10000, timeout: 25000 },
+    );
+
+    // Post-commit notifications: notify Storekeeper so they can re-prepare & resend
+    if (this.notifications) {
+      await this.notifications.resolveActionableNotifications('ROASTING_JOB', job.id).catch(() => {});
+      if (job.greenHandoverId) {
+        await this.notifications.resolveActionableNotifications('GREEN_HANDOVER', job.greenHandoverId).catch(() => {});
       }
 
-      await tx.roastingJobLot.deleteMany({ where: { roastingJobId: jobId } });
+      const originName = job.coffee_origins?.name || txResult.cancelledJob.coffee_origins?.name || 'Coffee';
+      const handoverRef = job.green_handover?.handoverNo ? `Handover ${job.green_handover.handoverNo} / ` : '';
+      const targetContext = job.orders?.orderNo
+        ? `Order ${job.orders.orderNo}`
+        : 'Standalone Reserve Replenishment';
+      const lotSummary = txResult.releasedLots.map((l) => `${l.lotNo} (${l.releasedKg.toFixed(2)} kg)`).join(', ');
 
-      const cancelledJob = await tx.roastingJob.findUnique({
-        where: { id: jobId },
-        include: { coffee_origins: true },
-      });
+      await this.notifications
+        .notifyRolesIdempotent({
+          roles: [UserRole.STORE_KEEPER],
+          type: 'ORDER',
+          priority: 'HIGH',
+          actionRequired: true,
+          category: 'PRODUCTION',
+          dedupeKey: `roast-cancelled-sk-${job.id}`,
+          title: `Roasting Cancelled — Green Coffee Returned (${originName})`,
+          message: `${handoverRef}Roasting Job ${job.jobNo} for ${targetContext} (${originName}, ${job.roastLevel}) was cancelled. ${txResult.totalReleasedKg.toFixed(2)} kg green coffee${lotSummary ? ` [${lotSummary}]` : ''} released back to available stock. Reason: ${cleanReason}. Open Green Prep & Handover to prepare and resend.`,
+          entityType: !job.orderId ? 'GREEN_HANDOVER_RESERVE' : 'GREEN_HANDOVER',
+          entityId: job.orderId || job.greenHandoverId || job.id,
+        })
+        .catch(() => {});
 
-      return {
-        success: true,
-        message: 'Roasting job cancelled and inventory released',
-        job: {
-          id: cancelledJob!.id,
-          jobNo: cancelledJob!.jobNo,
-          origin: cancelledJob!.coffee_origins.name,
-          status: cancelledJob!.status,
+      await this.notifications
+        .notifyRolesIdempotent({
+          roles: [UserRole.INVENTORY_MANAGER],
+          type: 'GENERAL',
+          priority: 'MEDIUM',
+          actionRequired: false,
+          category: 'INVENTORY',
+          dedupeKey: `roast-cancelled-inv-${job.id}`,
+          title: `Roasting Cancelled & Green Stock Restored — ${job.jobNo}`,
+          message: `${txResult.totalReleasedKg.toFixed(2)} kg of ${originName} green coffee released back to available stock (${targetContext}). Reason: ${cleanReason}.`,
+          entityType: 'INVENTORYLOT',
+          entityId: job.lotId,
+        })
+        .catch(() => {});
+    }
+
+    return {
+      success: true,
+      message: `Roasting job ${job.jobNo} cancelled and ${txResult.totalReleasedKg.toFixed(2)} kg green coffee restored to available inventory.`,
+      job: {
+        id: txResult.cancelledJob.id,
+        jobNo: txResult.cancelledJob.jobNo,
+        origin: txResult.cancelledJob.coffee_origins.name,
+        status: txResult.cancelledJob.status,
+      },
+      handoverStatus: job.greenHandoverId ? 'CANCELLED' : null,
+      releasedQuantityKg: txResult.totalReleasedKg,
+      releasedLots: txResult.releasedLots,
+    };
+  }
+
+  /**
+   * Comprehensive Roaster Production Workspace dashboard data.
+   */
+  async getRoasterDashboard() {
+    const startOfToday = new Date();
+    startOfToday.setHours(0, 0, 0, 0);
+
+    const [
+      stats,
+      orderQueue,
+      activeBatches,
+      scheduledJobs,
+      recentCompletedBatches,
+      eligibleGreenLots,
+      roastedLots,
+      machines,
+      yieldStandards,
+      pendingPackingJobs,
+      pendingHandovers,
+      discrepancyHandovers,
+    ] = await Promise.all([
+      this.getStats(),
+      this.getApprovedOrderQueue(),
+      this.prisma.roastingBatch.findMany({
+        where: { status: 'IN_PROGRESS' },
+        orderBy: { startedAt: 'asc' },
+        include: {
+          roasting_jobs: {
+            include: {
+              coffee_origins: { select: { id: true, name: true, code: true } },
+              machines: { select: { id: true, name: true, machineId: true, status: true } },
+              orders: { select: { id: true, orderNo: true, isUrgent: true, priority: true, customers: { select: { name: true } } } },
+              green_handover: {
+                select: {
+                  id: true,
+                  handoverNo: true,
+                  status: true,
+                  dispatchedWeightKg: true,
+                  receivedWeightKg: true,
+                  authorizedWeightKg: true,
+                  storekeeper: { select: { name: true } },
+                },
+              },
+              roasting_job_lots: {
+                include: { inventory_lots: { select: { id: true, lotNo: true, grade: true } } },
+              },
+            },
+          },
         },
-        releasedQuantityKg: job.roasting_job_lots.reduce((sum, l) => sum + l.quantityKg, 0),
+      }),
+      this.prisma.roastingJob.findMany({
+        where: { status: { in: ['SCHEDULED', 'PENDING'] } },
+        orderBy: [{ scheduledAt: 'asc' }, { createdAt: 'asc' }],
+        include: {
+          coffee_origins: { select: { id: true, name: true, code: true } },
+          machines: { select: { id: true, name: true, machineId: true, status: true } },
+          orders: { select: { id: true, orderNo: true, status: true, isUrgent: true, priority: true, customers: { select: { name: true } } } },
+          green_handover: {
+            select: {
+              id: true,
+              handoverNo: true,
+              status: true,
+              dispatchedWeightKg: true,
+              receivedWeightKg: true,
+              weightDifferenceKg: true,
+              authorizedWeightKg: true,
+              verifiedAt: true,
+              storekeeper: { select: { name: true } },
+            },
+          },
+          roasting_job_lots: {
+            include: { inventory_lots: { select: { id: true, lotNo: true, grade: true, availableWeightKg: true } } },
+          },
+        },
+      }),
+      this.prisma.roastingBatch.findMany({
+        where: { status: 'COMPLETED' },
+        take: 10,
+        orderBy: { completedAt: 'desc' },
+        include: {
+          output_lot: { select: { id: true, lotNo: true, availableWeightKg: true, totalWeightKg: true, warehouses: { select: { name: true } } } },
+          roasting_jobs: {
+            include: {
+              coffee_origins: { select: { id: true, name: true, code: true } },
+              machines: { select: { id: true, name: true } },
+              orders: { select: { id: true, orderNo: true } },
+            },
+          },
+        },
+      }),
+      this.getEligibleGreenLots(),
+      this.prisma.inventoryLot.findMany({
+        where: { type: 'ROASTED', isActive: true, availableWeightKg: { gt: 0 } },
+        orderBy: { createdAt: 'desc' },
+        include: {
+          coffee_origins: { select: { id: true, name: true, code: true } },
+          warehouses: { select: { id: true, name: true, code: true } },
+          roasting_batch_output: { select: { id: true, batchNo: true, yieldPercent: true, completedAt: true } },
+        },
+      }),
+      this.prisma.machine.findMany({
+        where: { type: 'ROASTER' },
+        orderBy: { machineId: 'asc' },
+      }),
+      this.prisma.roastYieldStandard.findMany({
+        orderBy: { roastLevel: 'asc' },
+      }),
+      this.prisma.packingJob.count({
+        where: { status: { in: ['PENDING', 'SCHEDULED', 'IN_PROGRESS'] } },
+      }),
+      this.prisma.greenCoffeeHandover.findMany({
+        where: {
+          status: 'DISPATCHED',
+          OR: [{ orderId: null }, { order: { status: { notIn: ['CANCELLED', 'REJECTED'] } } }],
+        },
+        include: {
+          order: { select: { id: true, orderNo: true, status: true, isUrgent: true, priority: true, customers: { select: { name: true } } } },
+          coffee_origins: { select: { id: true, name: true, code: true } },
+          storekeeper: { select: { id: true, name: true } },
+          lots: {
+            include: { inventory_lot: { select: { id: true, lotNo: true, grade: true } } },
+            orderBy: { sequence: 'asc' },
+          },
+        },
+        orderBy: [{ isUrgent: 'desc' }, { dispatchedAt: 'asc' }],
+      }),
+      this.prisma.greenCoffeeHandover.findMany({
+        where: {
+          status: 'DISCREPANCY',
+          OR: [{ orderId: null }, { order: { status: { notIn: ['CANCELLED', 'REJECTED'] } } }],
+        },
+        include: {
+          order: { select: { id: true, orderNo: true, status: true, isUrgent: true, priority: true, customers: { select: { name: true } } } },
+          coffee_origins: { select: { id: true, name: true, code: true } },
+          storekeeper: { select: { id: true, name: true } },
+          lots: {
+            include: { inventory_lot: { select: { id: true, lotNo: true, grade: true } } },
+            orderBy: { sequence: 'asc' },
+          },
+        },
+        orderBy: [{ isUrgent: 'desc' }, { dispatchedAt: 'asc' }],
+      }),
+    ]);
+
+    activeBatches.sort(
+      (a: any, b: any) =>
+        (b.roasting_jobs?.orders?.isUrgent ? 1 : 0) - (a.roasting_jobs?.orders?.isUrgent ? 1 : 0),
+    );
+    scheduledJobs.sort(
+      (a: any, b: any) => (b.orders?.isUrgent ? 1 : 0) - (a.orders?.isUrgent ? 1 : 0),
+    );
+
+    const todayCompleted = recentCompletedBatches.filter(
+      (b) => b.completedAt && new Date(b.completedAt) >= startOfToday,
+    );
+    const todayRoastedKg = Number(
+      todayCompleted.reduce((sum, b) => sum + (b.roastedOutputKg ?? 0), 0).toFixed(2),
+    );
+    const roastedAvailableKg = Number(
+      roastedLots.reduce((sum, l) => sum + l.availableWeightKg, 0).toFixed(2),
+    );
+    const greenAvailableKg = Number(
+      eligibleGreenLots.reduce((sum, l) => sum + l.availableWeightKg, 0).toFixed(2),
+    );
+
+    // Aggregate green stock by origin
+    const greenByOriginMap = new Map<string, { originId: string; originName: string; code: string; availableKg: number; reservedKg: number; lotCount: number }>();
+    for (const lot of eligibleGreenLots) {
+      const key = lot.originId;
+      const prev = greenByOriginMap.get(key) || {
+        originId: lot.originId,
+        originName: lot.coffee_origins.name,
+        code: lot.coffee_origins.code,
+        availableKg: 0,
+        reservedKg: 0,
+        lotCount: 0,
       };
-    });
+      prev.availableKg = Number((prev.availableKg + lot.availableWeightKg).toFixed(2));
+      prev.reservedKg = Number((prev.reservedKg + lot.reservedWeightKg).toFixed(2));
+      prev.lotCount += 1;
+      greenByOriginMap.set(key, prev);
+    }
+
+    return {
+      stats: {
+        ...stats,
+        todayBatches: todayCompleted.length,
+        todayRoastedKg,
+        greenAvailableKg,
+        roastedAvailableKg,
+        roastedLotCount: roastedLots.length,
+        pendingOrdersCount: orderQueue.filter((o) => !o.existingRoastingJob).length,
+        pendingPackingJobs,
+        pendingHandoversCount: pendingHandovers.length,
+        discrepancyHandoversCount: discrepancyHandovers.length,
+      },
+      pendingHandovers,
+      discrepancyHandovers,
+      orderQueue,
+      activeBatches,
+      scheduledJobs: scheduledJobs.map((j: any) => ({
+        ...j,
+        handoverVerified:
+          !j.orderId || ['VERIFIED', 'RESOLVED'].includes(j.green_handover?.status || ''),
+      })),
+      recentCompletedBatches: recentCompletedBatches.map((b) => ({
+        ...b,
+        roastLossKg: Number((b.greenInputKg - (b.roastedOutputKg ?? 0)).toFixed(2)),
+      })),
+      eligibleGreenLots,
+      greenByOrigin: Array.from(greenByOriginMap.values()),
+      roastedLots,
+      machines,
+      yieldStandards,
+    };
   }
 
   // ═══════════════════════════════════════════════════════════

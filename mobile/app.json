@@ -1,0 +1,44 @@
+{
+  "expo": {
+    "name": "Flavor Coffee ERP",
+    "slug": "flavor-erp-mobile",
+    "scheme": "flavorerp",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "dark",
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.flavorcoffee.erp",
+      "infoPlist": {
+        "NSCameraUsageDescription": "Capture proof of delivery photos, handover scale photos, and payment receipts.",
+        "NSPhotoLibraryUsageDescription": "Select delivery photos and payment receipt images."
+      }
+    },
+    "android": {
+      "package": "com.flavorcoffee.erp",
+      "versionCode": 1,
+      "adaptiveIcon": {
+        "backgroundColor": "#0B0D14",
+        "foregroundImage": "./assets/android-icon-foreground.png",
+        "backgroundImage": "./assets/android-icon-background.png",
+        "monochromeImage": "./assets/android-icon-monochrome.png"
+      },
+      "predictiveBackGestureEnabled": false,
+      "usesCleartextTraffic": true
+    },
+    "web": {
+      "favicon": "./assets/favicon.png"
+    },
+    "plugins": [
+      "expo-secure-store",
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Allow Flavor Coffee ERP to access your photos for payment receipts and delivery proof.",
+          "cameraPermission": "Allow Flavor Coffee ERP to use the camera for proof of delivery and handover photos."
+        }
+      ]
+    ]
+  }
+}

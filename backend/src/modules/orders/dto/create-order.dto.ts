@@ -86,6 +86,11 @@ export class CreateOrderDto {
   @IsBoolean()
   submitForApproval?: boolean;
 
+  @ApiPropertyOptional({ default: false, description: 'Urgent priority order (eligible roasted orders up to 20 kg)' })
+  @IsOptional()
+  @IsBoolean()
+  isUrgent?: boolean;
+
   @ApiProperty({ type: [OrderLineItemDto], description: 'Order product line items' })
   @IsArray()
   @ValidateNested({ each: true })

@@ -111,7 +111,7 @@ describe('DeliveryService - Inventory Consumption', () => {
       mockPrismaService.order.update.mockResolvedValue({ status: 'DELIVERED' });
 
       // Act
-      const result = await service.complete(deliveryId, 'Delivered successfully');
+      const result = await service.complete(deliveryId, { recipientName: 'Test Receiver', notes: 'Delivered successfully' });
 
       // Assert: Should deduct physical inventory
       expect(mockPrismaService.inventoryLot.update).toHaveBeenCalledTimes(2);

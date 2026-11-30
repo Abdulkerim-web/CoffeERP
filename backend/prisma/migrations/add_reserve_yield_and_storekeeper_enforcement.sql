@@ -1,0 +1,34 @@
+-- Migration: Demand-Driven Production, Roasting Yield, Fresh Reserve Inventory (20 kg per 5 Preferred Origins)
+
+ALTER TABLE "coffee_origins"
+  ADD COLUMN IF NOT EXISTS "isPreferredReserve" BOOLEAN NOT NULL DEFAULT false,
+  ADD COLUMN IF NOT EXISTS "reserveTargetKg" DOUBLE PRECISION NOT NULL DEFAULT 0;
+
+UPDATE "coffee_origins"
+SET "isPreferredReserve" = true,
+    "reserveTargetKg" = 20
+WHERE UPPER("code") IN ('JIM', 'GUJ', 'BEN', 'HAR', 'YIR')
+   OR LOWER("name") IN ('jimma', 'guji', 'guji natural', 'bench maji', 'harar', 'harrar', 'yirgacheffe');
+
+ALTER TABLE "inventory_lots"
+  ADD COLUMN IF NOT EXISTS "isReserveStock" BOOLEAN NOT NULL DEFAULT false,
+  ADD COLUMN IF NOT EXISTS "reserveAllocatedKg" DOUBLE PRECISION NOT NULL DEFAULT 0;
+
+ALTER TABLE "roasting_jobs"
+  ADD COLUMN IF NOT EXISTS "customerTargetKg" DOUBLE PRECISION NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS "reserveTargetKg" DOUBLE PRECISION NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS "customerProducedKg" DOUBLE PRECISION NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS "reserveProducedKg" DOUBLE PRECISION NOT NULL DEFAULT 0;
+
+ALTER TABLE "green_coffee_handovers"
+  ALTER COLUMN "orderId" DROP NOT NULL,
+  ALTER COLUMN "orderLineItemId" DROP NOT NULL,
+  ADD COLUMN IF NOT EXISTS "customerTargetRoastedKg" DOUBLE PRECISION NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS "reserveTargetRoastedKg" DOUBLE PRECISION NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS "customerGreenKg" DOUBLE PRECISION NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS "reserveGreenKg" DOUBLE PRECISION NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS "expectedCustomerLossKg" DOUBLE PRECISION NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS "expectedReserveLossKg" DOUBLE PRECISION NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS "isPreferredOrigin" BOOLEAN NOT NULL DEFAULT false,
+  ADD COLUMN IF NOT EXISTS "existingReserveAtPrepKg" DOUBLE PRECISION NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS "reserveDeficitAtPrepKg" DOUBLE PRECISION NOT NULL DEFAULT 0;

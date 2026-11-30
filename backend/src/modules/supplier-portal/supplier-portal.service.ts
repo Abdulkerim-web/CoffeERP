@@ -1,5 +1,6 @@
-import { Injectable, NotFoundException, ForbiddenException } from '@nestjs/common';
+import { Injectable, NotFoundException, BadRequestException, ForbiddenException } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
+import { SupplierPaymentStatus, UserRole } from '@prisma/client';
 
 @Injectable()
 export class SupplierPortalService {
@@ -227,5 +228,170 @@ export class SupplierPortalService {
       pendingAmount,
       orders,
     };
+  }
+
+  async getSupplierPayments(userId: string) {
+    const supplier = await this.prisma.supplier.findUnique({ where: { userId } });
+    if (!supplier) throw new NotFoundException('Supplier profile not found');
+
+    const [payables, payments] = await Promise.all([
+      this.prisma.supplierPayable.findMany({
+        where: { supplierId: supplier.id },
+        orderBy: { createdAt: 'desc' },
+        include: {
+          purchase_orders: { select: { id: true, orderNo: true, quantityKg: true, agreedPricePerKg: true } },
+          receiving_records: { select: { id: true, grnNo: true, acceptedWeightKg: true } },
+        },
+      }),
+      this.prisma.supplierPayment.findMany({
+        where: { supplierId: supplier.id },
+        orderBy: { paymentDate: 'desc' },
+        include: {
+          supplier_payables: {
+            select: {
+              id: true,
+              payableNo: true,
+              totalAmount: true,
+              balance: true,
+              status: true,
+              purchase_orders: { select: { orderNo: true } },
+            },
+          },
+        },
+      }),
+    ]);
+
+    return {
+      payables,
+      payments,
+    };
+  }
+
+  async confirmPaymentReceipt(userId: string, paymentId: string, notes?: string) {
+    const supplier = await this.prisma.supplier.findUnique({ where: { userId } });
+    if (!supplier) throw new NotFoundException('Supplier profile not found');
+
+    const payment = await this.prisma.supplierPayment.findFirst({
+      where: { id: paymentId, supplierId: supplier.id },
+    });
+    if (!payment) {
+      throw new NotFoundException('Payment record not found for your supplier account.');
+    }
+    if (payment.status === SupplierPaymentStatus.SUPPLIER_CONFIRMED) {
+      return payment;
+    }
+    if (payment.status === SupplierPaymentStatus.DISPUTED) {
+      throw new BadRequestException('A disputed payment cannot be confirmed directly.');
+    }
+
+    const updated = await this.prisma.$transaction(async (tx) => {
+      const u = await tx.supplierPayment.update({
+        where: { id: payment.id },
+        data: {
+          status: SupplierPaymentStatus.SUPPLIER_CONFIRMED,
+          supplierConfirmedAt: new Date(),
+          supplierNotes: notes?.trim() || null,
+        },
+      });
+
+      await tx.auditLog.create({
+        data: {
+          userId,
+          action: 'APPROVE',
+          entityType: 'SupplierPaymentConfirmation',
+          entityId: payment.id,
+          entityNo: payment.paymentNo,
+          oldValues: { status: payment.status },
+          newValues: { status: SupplierPaymentStatus.SUPPLIER_CONFIRMED, supplierNotes: notes?.trim() || null },
+          notes: `Supplier ${supplier.name} confirmed receipt of ${payment.paymentNo} (ETB ${payment.amount})`,
+        },
+      });
+
+      return u;
+    });
+
+    // Notify Accountant & General Manager
+    const financeUsers = await this.prisma.user.findMany({
+      where: { role: { in: [UserRole.ACCOUNTANT, UserRole.GENERAL_MANAGER] }, status: 'ACTIVE' },
+      select: { id: true },
+    });
+    if (financeUsers.length > 0) {
+      await this.prisma.notification.createMany({
+        data: financeUsers.map((u) => ({
+          userId: u.id,
+          type: 'PAYMENT',
+          title: `Supplier Confirmed Payment — ${payment.paymentNo}`,
+          message: `${supplier.name} confirmed receipt of payment ${payment.paymentNo} (ETB ${payment.amount.toLocaleString()}).`,
+          entityType: 'SupplierPayment',
+          entityId: payment.id,
+        })),
+      }).catch(() => {});
+    }
+
+    return updated;
+  }
+
+  async disputePayment(userId: string, paymentId: string, reason: string) {
+    if (!reason || reason.trim().length < 5) {
+      throw new BadRequestException('Please provide a clear discrepancy reason (at least 5 characters).');
+    }
+
+    const supplier = await this.prisma.supplier.findUnique({ where: { userId } });
+    if (!supplier) throw new NotFoundException('Supplier profile not found');
+
+    const payment = await this.prisma.supplierPayment.findFirst({
+      where: { id: paymentId, supplierId: supplier.id },
+    });
+    if (!payment) {
+      throw new NotFoundException('Payment record not found for your supplier account.');
+    }
+    if (payment.status === SupplierPaymentStatus.SUPPLIER_CONFIRMED) {
+      throw new BadRequestException('Already confirmed payment cannot be disputed.');
+    }
+
+    const updated = await this.prisma.$transaction(async (tx) => {
+      const u = await tx.supplierPayment.update({
+        where: { id: payment.id },
+        data: {
+          status: SupplierPaymentStatus.DISPUTED,
+          supplierDisputedAt: new Date(),
+          disputeReason: reason.trim(),
+        },
+      });
+
+      await tx.auditLog.create({
+        data: {
+          userId,
+          action: 'UPDATE',
+          entityType: 'SupplierPaymentDispute',
+          entityId: payment.id,
+          entityNo: payment.paymentNo,
+          oldValues: { status: payment.status },
+          newValues: { status: SupplierPaymentStatus.DISPUTED, disputeReason: reason.trim() },
+          notes: `Supplier ${supplier.name} reported discrepancy on ${payment.paymentNo}: ${reason.trim()}`,
+        },
+      });
+
+      return u;
+    });
+
+    const financeUsers = await this.prisma.user.findMany({
+      where: { role: { in: [UserRole.ACCOUNTANT, UserRole.GENERAL_MANAGER] }, status: 'ACTIVE' },
+      select: { id: true },
+    });
+    if (financeUsers.length > 0) {
+      await this.prisma.notification.createMany({
+        data: financeUsers.map((u) => ({
+          userId: u.id,
+          type: 'PAYMENT',
+          title: `Payment Disputed by Supplier — ${payment.paymentNo}`,
+          message: `${supplier.name} reported a discrepancy on ${payment.paymentNo} (ETB ${payment.amount.toLocaleString()}): "${reason.trim()}"`,
+          entityType: 'SupplierPayment',
+          entityId: payment.id,
+        })),
+      }).catch(() => {});
+    }
+
+    return updated;
   }
 }

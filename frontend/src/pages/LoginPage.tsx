@@ -1,13 +1,16 @@
 import { useState, FormEvent } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
 import { useAuthStore } from '../store/authStore'
 
 const DEMOS = [
-  { label: 'General Manager', email: 'admin@coffeeerp.com',      pass: 'Admin@123456' },
-  { label: 'Accountant',      email: 'accountant@coffeeerp.com', pass: 'Pass@123456' },
-  { label: 'Sales Rep',       email: 'sales@coffeeerp.com',      pass: 'Pass@123456' },
-  { label: 'QC Officer',      email: 'qc@coffeeerp.com',         pass: 'QC@123456', highlight: true },
+  { label: 'General Manager', email: 'admin@coffeeerp.com',      pass: 'Admin@123456',   highlight: true },
+  { label: 'Accountant',      email: 'accountant@coffeeerp.com', pass: 'Pass@123456',    highlight: true },
+  { label: 'QC Officer',      email: 'qc@coffeeerp.com',         pass: 'QC@123456',      highlight: true },
+  { label: 'Storekeeper Demo',email: 'storekeeper.demo@flavorerp.com', pass: 'Storekeeper@123', highlight: true },
+  { label: 'Driver Demo (Yonas)', email: 'driver@coffeeerp.com',     pass: 'Driver@123456',   highlight: true },
+  { label: 'Roaster Demo',    email: 'roaster.demo@flavorerp.com',     pass: 'Roaster@123',     highlight: true },
   { label: 'Supplier Demo',   email: 'demo.supplier@flavorcoffee.et', pass: 'supplier123', highlight: true },
+  { label: 'Customer Demo',   email: 'portal.test@coffeebi.com', pass: 'Pass@123456', highlight: true },
 ]
 
 export default function LoginPage() {
@@ -27,6 +30,16 @@ export default function LoginPage() {
         navigate('/supplier-portal')
       } else if (user?.role === 'QUALITY_INSPECTOR') {
         navigate('/qc-dashboard')
+      } else if (user?.role === 'STORE_KEEPER') {
+        navigate('/receiving')
+      } else if (user?.role === 'DELIVERY_DRIVER') {
+        navigate('/delivery')
+      } else if (user?.role === 'HEAD_ROASTER') {
+        navigate('/roaster-dashboard')
+      } else if (user?.role === 'CUSTOMER') {
+        navigate('/customer-portal/dashboard')
+      } else if (user?.role === 'SALES_REP') {
+        navigate('/rep-portal/dashboard')
       } else {
         navigate('/dashboard')
       }
@@ -113,6 +126,58 @@ export default function LoginPage() {
               {loading ? 'Signing in...' : '→  Sign In'}
             </button>
           </form>
+
+          <div
+            style={{
+              marginTop: 16,
+              padding: '12px 14px',
+              borderRadius: 10,
+              background: 'rgba(200, 127, 61, 0.1)',
+              border: '1px solid rgba(200, 127, 61, 0.3)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 10,
+              flexWrap: 'wrap',
+            }}
+          >
+            <div>
+              <div style={{ fontSize: '0.82rem', fontWeight: 700, color: 'var(--text-primary)' }}>
+                New Coffee Buyer?
+              </div>
+              <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>
+                Apply for a commercial customer account
+              </div>
+            </div>
+            <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+              <Link
+                to="/registration-status"
+                style={{
+                  fontSize: '0.75rem',
+                  color: '#d4a373',
+                  textDecoration: 'underline',
+                  fontWeight: 600,
+                }}
+              >
+                Status
+              </Link>
+              <Link
+                to="/register"
+                style={{
+                  padding: '7px 14px',
+                  borderRadius: 8,
+                  background: 'linear-gradient(135deg, #c87f3d, #a45e24)',
+                  color: '#fff',
+                  textDecoration: 'none',
+                  fontSize: '0.8rem',
+                  fontWeight: 700,
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                Register as a Customer
+              </Link>
+            </div>
+          </div>
 
           <div className="login-demos">
             <div className="login-demos-title">Demo Accounts — click to fill</div>

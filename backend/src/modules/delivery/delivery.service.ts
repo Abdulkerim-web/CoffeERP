@@ -1,80 +1,319 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import {
+  Injectable,
+  NotFoundException,
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+  Optional,
+} from '@nestjs/common';
+import { UserRole } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { PaginationDto, paginate } from '../../common/dto/pagination.dto';
+import { NotificationsService } from '../notifications/notifications.service';
+import { NOTIFICATION_THRESHOLDS } from '../notifications/notification-thresholds.config';
 
 @Injectable()
 export class DeliveryService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() private readonly notificationsService?: NotificationsService,
+  ) {}
 
-  async findAll(query: PaginationDto) {
-    const { page = 1, limit = 20 } = query;
+  async findAll(query: PaginationDto, user?: { id: string; role: UserRole }) {
+    const page = Math.max(1, Number((query as any).page) || 1);
+    const limit = Math.min(100, Math.max(1, Number((query as any).limit) || 20));
     const skip = (page - 1) * limit;
+    const where: any = user?.role === UserRole.DELIVERY_DRIVER ? { driverId: user.id } : {};
+
     const [data, total] = await Promise.all([
       this.prisma.deliveryRecord.findMany({
-        skip, take: limit, orderBy: { createdAt: 'desc' },
+        where,
+        skip,
+        take: limit,
+        orderBy: { createdAt: 'desc' },
         include: {
-          orders: { select: { orderNo: true, customers: { select: { name: true } } } },
-          users_delivery_records_driverIdTousers: { select: { name: true } },
+          orders: {
+            select: {
+              orderNo: true,
+              status: true,
+              totalAmount: true,
+              fulfillmentType: true,
+              customers: { select: { name: true, phone: true } },
+              order_line_items: {
+                select: {
+                  quantity: true,
+                  weightKg: true,
+                  roastLevel: true,
+                  productForm: true,
+                  coffee_origins: { select: { name: true } },
+                },
+              },
+            },
+          },
+          users_delivery_records_driverIdTousers: { select: { id: true, name: true, phone: true } },
         },
       }),
-      this.prisma.deliveryRecord.count(),
+      this.prisma.deliveryRecord.count({ where }),
     ]);
     return paginate(data, total, page, limit);
   }
 
-  async findOne(id: string) {
+  async findOne(id: string, user?: { id: string; role: UserRole }) {
     const d = await this.prisma.deliveryRecord.findUnique({
       where: { id },
       include: {
-        orders: { include: { customers: true } },
-        users_delivery_records_driverIdTousers: { select: { name: true, phone: true } },
+        orders: {
+          include: {
+            customers: true,
+            order_line_items: { include: { coffee_origins: true, package_sizes: true } },
+          },
+        },
+        users_delivery_records_driverIdTousers: { select: { id: true, name: true, phone: true } },
       },
     });
     if (!d) throw new NotFoundException('Delivery not found');
+    if (user?.role === UserRole.DELIVERY_DRIVER && d.driverId !== user.id) {
+      throw new ForbiddenException('You can only view deliveries assigned to you.');
+    }
     return d;
   }
 
+  async listDrivers() {
+    return this.prisma.user.findMany({
+      where: { role: UserRole.DELIVERY_DRIVER, status: 'ACTIVE' },
+      select: { id: true, name: true, email: true, phone: true },
+      orderBy: { name: 'asc' },
+    });
+  }
+
   async create(data: any, _createdById?: string) {
+    if (!data?.orderId) {
+      throw new BadRequestException('Order ID is required to create a delivery.');
+    }
+
+    const order = await this.prisma.order.findUnique({
+      where: { id: data.orderId },
+      include: { customers: true },
+    });
+    if (!order) throw new NotFoundException('Order not found.');
+
+    if (!['PACKED', 'CONFIRMED', 'PARTIALLY_FULFILLED'].includes(order.status)) {
+      throw new BadRequestException(
+        `Order ${order.orderNo} is in status ${order.status}. Only PACKED, CONFIRMED, or PARTIALLY_FULFILLED orders can be prepared for delivery.`,
+      );
+    }
+
+    const existing = await this.prisma.deliveryRecord.findUnique({
+      where: { orderId: data.orderId },
+    });
+    if (existing) {
+      throw new ConflictException(`Delivery ${existing.deliveryNo} already exists for order ${order.orderNo}.`);
+    }
+
+    if (data.driverId) {
+      const driver = await this.prisma.user.findFirst({
+        where: { id: data.driverId, role: UserRole.DELIVERY_DRIVER, status: 'ACTIVE' },
+      });
+      if (!driver) throw new BadRequestException('Selected driver is invalid or inactive.');
+    }
+
+    let parsedScheduledDate: Date | null = null;
+    if (data.scheduledDate && String(data.scheduledDate).trim()) {
+      const d = new Date(data.scheduledDate);
+      if (Number.isNaN(d.getTime()) || d.getUTCFullYear() < 2000 || d.getUTCFullYear() > 2100) {
+        throw new BadRequestException('Invalid scheduled delivery date. Year must be between 2000 and 2100.');
+      }
+      parsedScheduledDate = d;
+    }
+
+    const fulfillment = await this.prisma.orderFulfillment.findUnique({ where: { orderId: data.orderId } });
+    if (fulfillment && fulfillment.status !== 'PREPARATION_APPROVED') {
+      throw new BadRequestException(
+        `Order ${order.orderNo} fulfillment is ${fulfillment.status}. Complete and approve Storekeeper preparation before assigning delivery.`,
+      );
+    }
+
     const count = await this.prisma.deliveryRecord.count();
-    const deliveryNo = `DEL-${new Date().getFullYear()}-${String(count + 1).padStart(3, '0')}`;
-    return this.prisma.deliveryRecord.create({
-      data: { deliveryNo, ...data },
-      include: {
-        orders: { select: { orderNo: true } },
-        users_delivery_records_driverIdTousers: { select: { name: true } },
-      },
-    });
+    let seq = count + 1;
+    let deliveryNo = `DEL-${new Date().getFullYear()}-${String(seq).padStart(4, '0')}`;
+    while (await this.prisma.deliveryRecord.findUnique({ where: { deliveryNo } })) {
+      seq++;
+      deliveryNo = `DEL-${new Date().getFullYear()}-${String(seq).padStart(4, '0')}`;
+    }
+
+    return this.prisma.$transaction(async (tx) => {
+      const created = await tx.deliveryRecord.create({
+        data: {
+          deliveryNo,
+          orderId: data.orderId,
+          fulfillmentId: fulfillment?.id || null,
+          driverId: data.driverId || null,
+          vehicleNo: data.vehicleNo?.trim() || null,
+          scheduledDate: parsedScheduledDate,
+          deliveryAddress: data.deliveryAddress?.trim() || order.deliveryAddress || order.customers?.address || null,
+          recipientName: data.recipientName?.trim() || order.customers?.contactPerson || null,
+          declaredWeightKg: fulfillment ? Number(fulfillment.netWeightKg ?? fulfillment.preparedQtyKg ?? fulfillment.orderedQtyKg) : null,
+          notes: data.notes?.trim() || null,
+          status: 'ASSIGNED',
+        },
+        include: {
+          orders: { select: { orderNo: true, customers: { select: { name: true } } } },
+          users_delivery_records_driverIdTousers: { select: { id: true, name: true } },
+        },
+      });
+
+      if (fulfillment && data.driverId) {
+        await tx.orderFulfillment.update({
+          where: { id: fulfillment.id },
+          data: { status: 'DRIVER_ASSIGNED' },
+        });
+      }
+
+      if (data.driverId) {
+        await tx.notification.create({
+          data: {
+            userId: data.driverId,
+            type: 'DELIVERY',
+            priority: 'HIGH',
+            actionRequired: true,
+            category: 'DELIVERY',
+            dedupeKey: `delivery-assigned-${created.id}-${data.driverId}`,
+            title: `New Delivery Assigned — ${order.orderNo}`,
+            message: `You are assigned delivery ${deliveryNo} for ${order.customers?.name || 'Customer'} → ${created.deliveryAddress || 'Customer Address'}.`,
+            entityType: 'DeliveryRecord',
+            entityId: created.id,
+          },
+        });
+
+        await this.notificationsService?.notifyCustomerByCustomerId?.({
+          customerId: order.customerId,
+          type: 'DELIVERY',
+          priority: 'MEDIUM',
+          actionRequired: false,
+          category: 'DELIVERY',
+          dedupeKey: `cust-delivery-assigned-${order.id}`,
+          title: `Delivery Scheduled — ${order.orderNo}`,
+          message: `Delivery ${deliveryNo} for your order ${order.orderNo} has been assigned${parsedScheduledDate ? ` for ${parsedScheduledDate.toLocaleDateString()}` : ''}.`,
+          entityType: 'Order',
+          entityId: order.id,
+          tx,
+        });
+      }
+
+      return created;
+    }, { maxWait: 10000, timeout: 30000 });
   }
 
-  async dispatch(id: string) {
+  async dispatch(id: string, user?: { id: string; role: UserRole }) {
     const d = await this.prisma.deliveryRecord.findUnique({ where: { id } });
     if (!d) throw new NotFoundException('Delivery not found');
-    return this.prisma.deliveryRecord.update({
-      where: { id },
-      data: { status: 'OUT_FOR_DELIVERY', pickedUpAt: new Date() },
-    });
+    if (!d.driverId) {
+      throw new BadRequestException('Cannot dispatch an unassigned delivery. Assign a driver first.');
+    }
+    if (user?.role === UserRole.DELIVERY_DRIVER && d.driverId !== user.id) {
+      throw new ForbiddenException('You can only dispatch deliveries assigned to you.');
+    }
+    if (d.status !== 'ASSIGNED') {
+      throw new BadRequestException(`Cannot dispatch delivery in status ${d.status}.`);
+    }
+
+    const result = await this.prisma.$transaction(async (tx) => {
+      const updated = await tx.deliveryRecord.update({
+        where: { id },
+        data: { status: 'OUT_FOR_DELIVERY', pickedUpAt: new Date() },
+        include: { orders: { include: { customers: true } } },
+      });
+      await tx.order.update({
+        where: { id: d.orderId },
+        data: { status: 'OUT_FOR_DELIVERY' },
+      });
+
+      if (updated.orders?.customerId) {
+        await this.notificationsService?.notifyCustomerByCustomerId?.({
+          customerId: updated.orders.customerId,
+          type: 'DELIVERY',
+          priority: 'HIGH',
+          actionRequired: false,
+          category: 'DELIVERY',
+          dedupeKey: `cust-order-out-for-delivery-${d.orderId}`,
+          title: `Order Out for Delivery — ${updated.orders.orderNo}`,
+          message: `Your order ${updated.orders.orderNo} (Delivery ${updated.deliveryNo}) is now out for delivery to ${updated.deliveryAddress || updated.orders.deliveryAddress || 'your delivery address'}.`,
+          entityType: 'Order',
+          entityId: d.orderId,
+          tx,
+        });
+      }
+
+      return updated;
+    }, { maxWait: 10000, timeout: 30000 });
+
+    if (Number(result.orders?.totalAmount || 0) >= NOTIFICATION_THRESHOLDS.HIGH_VALUE_ORDER_ETB) {
+      await this.notificationsService?.notifyManagersEvent({
+        type: 'DELIVERY',
+        priority: 'LOW',
+        actionRequired: false,
+        category: 'DELIVERY',
+        dedupeKey: `delivery-dispatched-${result.id}`,
+        title: `High-Value Delivery Dispatched — ${result.orders?.orderNo || result.deliveryNo}`,
+        message: `Delivery ${result.deliveryNo} for ${result.orders?.customers?.name || 'Customer'} (ETB ${Number(result.orders?.totalAmount || 0).toLocaleString()}) is out for delivery.`,
+        entityType: 'DeliveryRecord',
+        entityId: result.id,
+      });
+    }
+
+    return result;
   }
 
-  async complete(id: string, notes?: string) {
+  async complete(
+    id: string,
+    body?: { recipientName?: string; podPhotoUrl?: string; notes?: string } | string,
+    user?: { id: string; role: UserRole },
+  ) {
+    const payload = typeof body === 'string' ? { notes: body } : (body ?? {});
     const d = await this.prisma.deliveryRecord.findUnique({ where: { id } });
     if (!d) throw new NotFoundException('Delivery not found');
+    if (user?.role === UserRole.DELIVERY_DRIVER && d.driverId !== user.id) {
+      throw new ForbiddenException('You can only complete deliveries assigned to you.');
+    }
+    if (d.status === 'DELIVERED') {
+      throw new BadRequestException('Delivery is already completed.');
+    }
+    if (d.status !== 'OUT_FOR_DELIVERY') {
+      throw new BadRequestException(
+        `Delivery must be dispatched (OUT_FOR_DELIVERY) before confirming delivery. Current status: ${d.status}.`,
+      );
+    }
+
+    const recipientName = (payload.recipientName || d.recipientName || '').trim();
+    if (!recipientName) {
+      throw new BadRequestException('Recipient name is required for Proof of Delivery.');
+    }
 
     return this.prisma.$transaction(async (tx) => {
       // Consume reserved inventory
       await this.consumeReservedInventory(d.orderId, tx);
 
-      // Update delivery status
+      // Update delivery status + POD
       const delivery = await tx.deliveryRecord.update({
         where: { id },
-        data: { status: 'DELIVERED', deliveredAt: new Date(), ...(notes && { notes }) },
+        data: {
+          status: 'DELIVERED',
+          deliveredAt: new Date(),
+          recipientName,
+          podPhotoUrl: payload.podPhotoUrl || d.podPhotoUrl || null,
+          verifiedById: user?.id || null,
+          verifiedAt: new Date(),
+          ...(payload.notes ? { notes: d.notes ? `${d.notes}\nPOD: ${payload.notes}` : `POD: ${payload.notes}` } : {}),
+        },
       });
-      
+
       // Update the linked order status
       await tx.order.update({
         where: { id: d.orderId },
         data: { status: 'DELIVERED' },
       });
 
+      let createdInvoiceNo: string | null = null;
       // Establish Customer Receivable (Customer Obligation) upon verified delivery
       const order = await tx.order.findUnique({
         where: { id: d.orderId },
@@ -84,9 +323,16 @@ export class DeliveryService {
         const existingRec = await tx.customerReceivable.findUnique({
           where: { orderId: order.id },
         });
+        createdInvoiceNo = existingRec?.invoiceNo || null;
         if (!existingRec) {
           const count = await tx.customerReceivable.count();
-          const invoiceNo = `INV-${new Date().getFullYear()}-${String(count + 1).padStart(4, '0')}`;
+          let seq = count + 1;
+          let invoiceNo = `INV-${new Date().getFullYear()}-${String(seq).padStart(4, '0')}`;
+          while (await tx.customerReceivable.findUnique({ where: { invoiceNo } })) {
+            seq++;
+            invoiceNo = `INV-${new Date().getFullYear()}-${String(seq).padStart(4, '0')}`;
+          }
+          createdInvoiceNo = invoiceNo;
           const termsDays = order.customers?.paymentTermsDays || 30;
           const dueDate = new Date(Date.now() + termsDays * 86400000);
           await tx.customerReceivable.create({
@@ -103,9 +349,100 @@ export class DeliveryService {
           });
         }
       }
-      
+
+      await this.notificationsService?.resolveActionableNotifications('DeliveryRecord', d.id, tx);
+
+      if (order) {
+        await this.notificationsService?.notifyCustomerByCustomerId?.({
+          customerId: order.customerId,
+          type: 'DELIVERY',
+          priority: 'HIGH',
+          actionRequired: true,
+          category: 'DELIVERY',
+          dedupeKey: `cust-order-delivered-${order.id}`,
+          title: `Order Delivered — ${order.orderNo} (POD Confirmed)`,
+          message: `Your order ${order.orderNo} was delivered on ${(delivery.deliveredAt ? new Date(delivery.deliveredAt) : new Date()).toLocaleString()} (Delivery ${delivery.deliveryNo}, received by ${recipientName}). Please review Proof of Delivery in your portal.`,
+          entityType: 'Order',
+          entityId: order.id,
+          tx,
+        });
+      }
+
+      return { delivery, order, createdInvoiceNo };
+    }, { maxWait: 15000, timeout: 30000 }).then(async ({ delivery, order, createdInvoiceNo }) => {
+      if (order) {
+        await this.notificationsService?.notifyManagersEvent({
+          type: 'DELIVERY',
+          priority: 'LOW',
+          actionRequired: false,
+          category: 'DELIVERY',
+          dedupeKey: `delivery-completed-${delivery.id}`,
+          title: `Delivery Completed (POD Recorded) — ${order.orderNo}`,
+          message: `Delivery ${delivery.deliveryNo} to ${order.customers?.name || 'Customer'} was delivered and received by ${recipientName}. Invoice ${createdInvoiceNo || 'generated'} remains UNPAID until customer payment is posted.`,
+          entityType: 'DeliveryRecord',
+          entityId: delivery.id,
+        });
+      }
       return delivery;
-    }, { maxWait: 15000, timeout: 30000 });
+    });
+  }
+
+  async fail(
+    id: string,
+    body: { failureReason: string; notes?: string },
+    user?: { id: string; role: UserRole },
+  ) {
+    const d = await this.prisma.deliveryRecord.findUnique({ where: { id } });
+    if (!d) throw new NotFoundException('Delivery not found');
+    if (user?.role === UserRole.DELIVERY_DRIVER && d.driverId !== user.id) {
+      throw new ForbiddenException('You can only update deliveries assigned to you.');
+    }
+    if (d.status === 'DELIVERED') {
+      throw new BadRequestException('Cannot mark a delivered order as failed.');
+    }
+    if (!body?.failureReason?.trim()) {
+      throw new BadRequestException('Failure reason is required.');
+    }
+
+    const updated = await this.prisma.deliveryRecord.update({
+      where: { id },
+      data: {
+        status: 'FAILED',
+        failedAt: new Date(),
+        failureReason: body.failureReason.trim(),
+        ...(body.notes ? { notes: d.notes ? `${d.notes}\nFailed: ${body.notes}` : body.notes } : {}),
+      },
+      include: { orders: { include: { customers: true } } },
+    });
+
+    await this.notificationsService?.notifyManagersEvent({
+      type: 'DELIVERY',
+      priority: 'CRITICAL',
+      actionRequired: true,
+      category: 'DELIVERY',
+      dedupeKey: `delivery-failed-${updated.id}`,
+      title: `Delivery Failed — ${updated.deliveryNo}`,
+      message: `Delivery ${updated.deliveryNo} for Order ${updated.orders?.orderNo || updated.orderId} (${updated.orders?.customers?.name || 'Customer'}) failed: ${body.failureReason.trim()}. Immediate intervention required.`,
+      entityType: 'DeliveryRecord',
+      entityId: updated.id,
+    });
+
+    if (updated.orders?.customerId) {
+      await this.notificationsService?.notifyCustomerByCustomerId?.({
+        customerId: updated.orders.customerId,
+        type: 'DELIVERY',
+        priority: 'HIGH',
+        actionRequired: true,
+        category: 'DELIVERY',
+        dedupeKey: `cust-delivery-failed-${updated.id}`,
+        title: `Delivery Attempt Failed — ${updated.orders.orderNo}`,
+        message: `Delivery ${updated.deliveryNo} for your order ${updated.orders.orderNo} could not be completed (${body.failureReason.trim()}). Our team will reschedule and update you shortly.`,
+        entityType: 'Order',
+        entityId: updated.orderId,
+      });
+    }
+
+    return updated;
   }
 
   /**
@@ -180,12 +517,13 @@ export class DeliveryService {
     }
   }
 
-  async getStats() {
+  async getStats(user?: { id: string; role: UserRole }) {
+    const where: any = user?.role === UserRole.DELIVERY_DRIVER ? { driverId: user.id } : {};
     const [total, pending, outForDelivery, delivered] = await Promise.all([
-      this.prisma.deliveryRecord.count(),
-      this.prisma.deliveryRecord.count({ where: { status: 'ASSIGNED' } }),
-      this.prisma.deliveryRecord.count({ where: { status: 'OUT_FOR_DELIVERY' } }),
-      this.prisma.deliveryRecord.count({ where: { status: 'DELIVERED' } }),
+      this.prisma.deliveryRecord.count({ where }),
+      this.prisma.deliveryRecord.count({ where: { ...where, status: 'ASSIGNED' } }),
+      this.prisma.deliveryRecord.count({ where: { ...where, status: 'OUT_FOR_DELIVERY' } }),
+      this.prisma.deliveryRecord.count({ where: { ...where, status: 'DELIVERED' } }),
     ]);
     return { total, pending, outForDelivery, delivered };
   }

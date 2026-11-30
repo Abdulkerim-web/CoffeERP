@@ -36,7 +36,7 @@ function ProgressBar({ value, max, label }: { value: number; max: number; label?
 
 export default function ReceivingPage() {
   const user = useAuthStore(s => s.user);
-  const isStorekeeper = user?.role === 'STORE_KEEPER' || user?.role === 'INVENTORY_MANAGER';
+  const isStorekeeper = user?.role === 'STORE_KEEPER';
   const isManager = user?.role === 'GENERAL_MANAGER' || user?.role === 'OPERATIONS_MANAGER';
 
   const [data, setData] = useState<any[]>([]);
@@ -61,7 +61,7 @@ export default function ReceivingPage() {
   const [confirmSaving, setConfirmSaving] = useState(false);
   const [warehouses, setWarehouses] = useState<any[]>([]);
   const [origins, setOrigins] = useState<any[]>([]);
-  const [confirmForm, setConfirmForm] = useState({ originId: '', warehouseId: '' });
+  const [confirmForm, setConfirmForm] = useState({ originId: '', warehouseId: '', acceptedWeightKg: '' });
 
   /* Reject modal */
   const [rejectOpen, setRejectOpen] = useState(false);
@@ -106,6 +106,11 @@ export default function ReceivingPage() {
   }
 
   async function openConfirm() {
+    const qcApproved =
+      detailRecord?.quality_inspections?.result === 'PASSED'
+        ? detailRecord?.netWeightKg
+        : detailRecord?.quality_inspections?.acceptedQuantityKg ?? detailRecord?.netWeightKg ?? '';
+    setConfirmForm((prev) => ({ ...prev, acceptedWeightKg: String(qcApproved || '') }));
     setConfirmOpen(true);
     try {
       const wRes = await api.get('/inventory/warehouses');
@@ -117,13 +122,15 @@ export default function ReceivingPage() {
     e.preventDefault();
     setConfirmSaving(true);
     try {
+      const acceptedQty = Number(confirmForm.acceptedWeightKg);
       await api.put(`/receiving/${detailRecord.id}/confirm`, {
         originId: confirmForm.originId,
         warehouseId: confirmForm.warehouseId,
+        ...(Number.isFinite(acceptedQty) && acceptedQty > 0 ? { acceptedWeightKg: acceptedQty } : {}),
       });
       setConfirmOpen(false);
       setDetailOpen(false);
-      setConfirmForm({ originId: '', warehouseId: '' });
+      setConfirmForm({ originId: '', warehouseId: '', acceptedWeightKg: '' });
       load();
     } catch (err: any) {
       alert(err?.response?.data?.message ?? 'Failed to confirm GRN');
@@ -197,8 +204,8 @@ export default function ReceivingPage() {
   // Stats
   const totalBags = data.reduce((s: number, r: any) => s + (r.numberOfBags || 0), 0);
   const totalNet = data.reduce((s: number, r: any) => s + (r.netWeightKg || ((r.grossWeightKg || 0) - (r.tare || 0))), 0);
-  const pendingCount = data.filter((r: any) => r.status === 'PENDING').length;
-  const confirmedCount = data.filter((r: any) => r.status === 'CONFIRMED').length;
+  const pendingCount = data.filter((r: any) => ['HOLDING', 'PENDING'].includes(r.status)).length;
+  const confirmedCount = data.filter((r: any) => ['ACCEPTED', 'CONFIRMED'].includes(r.status)).length;
 
   // Filtered POs
   const filteredPOs = pos.filter((po: any) => {
@@ -248,7 +255,7 @@ export default function ReceivingPage() {
           ['Outstanding POs', pos.length, '📄', '#f59e0b'],
           ['Pending QC', pendingCount, '⏳', '#8b5cf6'],
           ['Confirmed', confirmedCount, '✅', '#10b981'],
-          ['Net Weight', `${(totalNet / 1000).toFixed(1)}K kg`, '⚖️', '#06b6d4']
+          ['Net Weight', `${Number(totalNet || 0).toLocaleString()} kg`, '⚖️', '#06b6d4']
         ].map(([l, v, i, c]) => (
           <div key={l as string} className="card" style={{ padding: '1rem', borderTop: `3px solid ${c}`, textAlign: 'center' }}>
             <div style={{ fontSize: 20, marginBottom: 4 }}>{i}</div>
@@ -298,12 +305,18 @@ export default function ReceivingPage() {
                       </div>
                     )}
                   </div>
-                  <button
-                    onClick={() => { setOpen(true); handlePOSelect(po.id); }}
-                    style={{ padding: '6px 14px', fontSize: 11, fontWeight: 700, borderRadius: 6, border: '1px solid #10b981', background: 'rgba(16,185,129,.12)', color: '#10b981', cursor: 'pointer', whiteSpace: 'nowrap' }}
-                  >
-                    Record Delivery
-                  </button>
+                  {isStorekeeper ? (
+                    <button
+                      onClick={() => { setOpen(true); handlePOSelect(po.id); }}
+                      style={{ padding: '6px 14px', fontSize: 11, fontWeight: 700, borderRadius: 6, border: '1px solid #10b981', background: 'rgba(16,185,129,.12)', color: '#10b981', cursor: 'pointer', whiteSpace: 'nowrap' }}
+                    >
+                      Record Delivery
+                    </button>
+                  ) : (
+                    <span style={{ padding: '5px 12px', fontSize: 11, fontWeight: 700, borderRadius: 20, background: 'rgba(99,102,241,0.1)', color: '#818cf8', border: '1px solid rgba(99,102,241,0.2)', whiteSpace: 'nowrap' }}>
+                      Awaiting Storekeeper
+                    </span>
+                  )}
                 </div>
               );
             })}
@@ -630,6 +643,19 @@ export default function ReceivingPage() {
               <option value="">— Select Green Coffee Warehouse —</option>
               {warehouses.map((w: any) => <option key={w.id} value={w.id}>{w.name}{w.location ? ` — ${w.location}` : ''}</option>)}
             </select>
+          </div>
+          <div className="modal-field">
+            <label className="modal-label">Confirmed Accepted Weight (kg) *</label>
+            <input
+              className="modal-input"
+              type="number"
+              step="0.01"
+              min="0.01"
+              max={qcResult === 'PASSED' ? detailRecord?.netWeightKg : qc?.acceptedQuantityKg ?? detailRecord?.netWeightKg}
+              required
+              value={confirmForm.acceptedWeightKg}
+              onChange={e => setConfirmForm(p => ({ ...p, acceptedWeightKg: e.target.value }))}
+            />
           </div>
           <SubmitBtn loading={confirmSaving} label="Confirm Final Acceptance & Create Inventory Lot" onCancel={() => setConfirmOpen(false)} />
         </form>

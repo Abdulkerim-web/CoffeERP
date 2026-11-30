@@ -1,13 +1,20 @@
-import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
+import { Injectable, NotFoundException, BadRequestException, Optional } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { PaginationDto, paginate } from '../../common/dto/pagination.dto';
+import { NotificationsService } from '../notifications/notifications.service';
+import { NOTIFICATION_THRESHOLDS } from '../notifications/notification-thresholds.config';
 
 @Injectable()
 export class InventoryService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() private readonly notificationsService?: NotificationsService,
+  ) {}
 
   async findAllLots(query: PaginationDto & { type?: string; originId?: string; roastLevel?: any; warehouseId?: string }) {
-    const { page = 1, limit = 20, search } = query;
+    const { search } = query as any;
+    const page = Math.max(1, Number((query as any).page) || 1);
+    const limit = Math.max(1, Number((query as any).limit) || 20);
     const skip = (page - 1) * limit;
     const where: any = {};
     if (search) where.lotNo = { contains: search, mode: 'insensitive' };
@@ -25,6 +32,18 @@ export class InventoryService {
         include: {
           coffee_origins: true,
           warehouses: true,
+          receiving_records: {
+            select: {
+              id: true,
+              grnNo: true,
+              status: true,
+              receivedDate: true,
+              confirmedAt: true,
+              suppliers: { select: { id: true, name: true } },
+              purchase_orders: { select: { id: true, orderNo: true, agreedPricePerKg: true } },
+              quality_inspections: { select: { inspectionNo: true, result: true, grade: true } },
+            },
+          },
           roasting_batch_output: {
             select: {
               id: true,
@@ -91,28 +110,129 @@ export class InventoryService {
 
   async adjustStock(id: string, adjustment: number, reason: string) {
     const lot = await this.findOneLot(id);
-    const newWeight = lot.availableWeightKg + adjustment;
+    const oldWeight = Number(lot.availableWeightKg || 0);
+    const newWeight = oldWeight + adjustment;
     if (newWeight < 0) throw new BadRequestException('Stock cannot go below zero');
-    return this.prisma.inventoryLot.update({ where: { id }, data: { availableWeightKg: newWeight } });
+
+    const updated = await this.prisma.inventoryLot.update({
+      where: { id },
+      data: { availableWeightKg: newWeight },
+    });
+
+    const lowStockThreshold = NOTIFICATION_THRESHOLDS.LOW_STOCK_KG;
+    const lossThreshold = NOTIFICATION_THRESHOLDS.SIGNIFICANT_STOCK_LOSS_KG;
+    const originName = (lot as any).coffee_origins?.name || 'Coffee Lot';
+
+    // Alert recovery: when stock recovers above threshold, resolve prior unread low/zero stock alerts
+    if (newWeight > lowStockThreshold && oldWeight <= lowStockThreshold) {
+      await this.notificationsService?.resolveActionableNotifications('InventoryLot', lot.id);
+    } else if (newWeight <= 0 && oldWeight > 0) {
+      await this.notificationsService?.notifyManagersEvent({
+        type: 'STOCK_ALERT',
+        priority: 'CRITICAL',
+        actionRequired: true,
+        category: 'INVENTORY',
+        dedupeKey: `zero-stock-${lot.id}`,
+        title: `Zero Stock Alert — ${lot.lotNo}`,
+        message: `${originName} lot ${lot.lotNo} reached 0 kg available stock after adjustment (${adjustment} kg). Reason: ${reason || 'Manual adjustment'}.`,
+        entityType: 'InventoryLot',
+        entityId: lot.id,
+      });
+    } else if (newWeight > 0 && newWeight <= lowStockThreshold && oldWeight > lowStockThreshold) {
+      await this.notificationsService?.notifyManagersEvent({
+        type: 'STOCK_ALERT',
+        priority: 'HIGH',
+        actionRequired: true,
+        category: 'INVENTORY',
+        dedupeKey: `low-stock-${lot.id}`,
+        title: `Low Stock Alert — ${lot.lotNo}`,
+        message: `${originName} lot ${lot.lotNo} dropped to ${newWeight} kg available stock (threshold: ${lowStockThreshold} kg). Reason: ${reason || 'Manual adjustment'}.`,
+        entityType: 'InventoryLot',
+        entityId: lot.id,
+      });
+    } else if (adjustment < 0 && (Math.abs(adjustment) >= lossThreshold || /loss|damage|spoil|waste|defect/i.test(reason || ''))) {
+      await this.notificationsService?.notifyManagersEvent({
+        type: 'STOCK_ALERT',
+        priority: 'HIGH',
+        actionRequired: true,
+        category: 'INVENTORY',
+        dedupeKey: `stock-adj-${lot.id}-${Date.now()}`,
+        title: `Significant Stock Loss / Reduction — ${lot.lotNo}`,
+        message: `${Math.abs(adjustment)} kg deducted from ${originName} lot ${lot.lotNo} (Remaining: ${newWeight} kg). Reason: ${reason || 'Stock adjustment'}.`,
+        entityType: 'InventoryLot',
+        entityId: lot.id,
+      });
+    }
+
+    return updated;
   }
 
   async getSummary() {
-    const lots = await this.prisma.inventoryLot.findMany({
+    const allLots = await this.prisma.inventoryLot.findMany({
       where: { isActive: true },
-      include: { coffee_origins: true, warehouses: true },
-      orderBy: { availableWeightKg: 'desc' },
+      include: {
+        coffee_origins: true,
+        warehouses: true,
+        receiving_records: {
+          select: {
+            id: true,
+            grnNo: true,
+            status: true,
+            receivedDate: true,
+            confirmedAt: true,
+            suppliers: { select: { id: true, name: true } },
+            purchase_orders: { select: { id: true, orderNo: true, agreedPricePerKg: true } },
+            quality_inspections: { select: { inspectionNo: true, result: true, grade: true } },
+          },
+        },
+        roasting_batch_output: {
+          select: { id: true, batchNo: true, roastLevel: true, yieldPercent: true },
+        },
+      },
+      orderBy: { createdAt: 'desc' },
     });
-    const totalGreenKg = lots.filter((l: any) => l.type === 'GREEN').reduce((s: number, l: any) => s + l.availableWeightKg, 0);
-    const totalRoastedKg = lots.filter((l: any) => l.type === 'ROASTED').reduce((s: number, l: any) => s + l.availableWeightKg, 0);
-    const totalGroundKg = lots.filter((l: any) => l.type === 'GROUND').reduce((s: number, l: any) => s + l.availableWeightKg, 0);
-    const lowStock = lots.filter((l: any) => l.availableWeightKg < 500);
+
+    // Authoritative separation: only permanently ACCEPTED (or standalone) lots count as available inventory
+    const lots = allLots.filter(
+      (l: any) => !l.receivingRecordId || l.receiving_records?.status === 'ACCEPTED',
+    );
+    const holdingLots = allLots.filter(
+      (l: any) => l.receivingRecordId && l.receiving_records?.status !== 'ACCEPTED',
+    );
+
+    const totalGreenKg = Number(
+      lots.filter((l: any) => l.type === 'GREEN').reduce((s: number, l: any) => s + l.availableWeightKg, 0).toFixed(2),
+    );
+    const totalRoastedKg = Number(
+      lots.filter((l: any) => l.type === 'ROASTED').reduce((s: number, l: any) => s + l.availableWeightKg, 0).toFixed(2),
+    );
+    const totalGroundKg = Number(
+      lots.filter((l: any) => l.type === 'GROUND').reduce((s: number, l: any) => s + l.availableWeightKg, 0).toFixed(2),
+    );
+    const totalReservedKg = Number(
+      lots.reduce((s: number, l: any) => s + (l.reservedWeightKg || 0), 0).toFixed(2),
+    );
+    const totalValuationETB = Number(
+      lots.reduce((s: number, l: any) => {
+        const unitCost = l.pricePerKg ?? l.receiving_records?.purchase_orders?.agreedPricePerKg ?? 0;
+        return s + l.availableWeightKg * unitCost;
+      }, 0).toFixed(2),
+    );
+    const warehouseCount = new Set(lots.map((l: any) => l.warehouseId).filter(Boolean)).size;
+    const lowStock = lots.filter((l: any) => l.availableWeightKg > 0 && l.availableWeightKg < 500);
+
     return {
       totalGreenKg,
       totalRoastedKg,
       totalGroundKg,
+      totalReservedKg,
+      totalValuationETB,
+      warehouseCount,
       totalLots: lots.length,
+      holdingLotsCount: holdingLots.length,
       lowStockAlerts: lowStock.length,
       lots,
+      holdingLots,
       lowStock,
     };
   }
@@ -149,67 +269,75 @@ export class InventoryService {
    */
 
   /**
-   * Get comprehensive reserve stock status with intelligent analytics
-   * Shows current levels vs targets across all origin×roast-level combinations
+   * Get comprehensive reserve stock status with intelligent analytics.
+   * Tracks the 20 kg finished roasted reserve target per preferred origin
+   * (Jimma, Guji, Bench Maji, Harar, Yirgacheffe) plus any explicit ReserveStockTarget overrides.
    */
   async getReserveStockStatus() {
-    // Get all active reserve stock targets
-    const targets = await this.prisma.reserveStockTarget.findMany({
-      where: { isActive: true },
-      include: {
-        coffee_origins: true,
-      },
-      orderBy: [
-        { coffee_origins: { name: 'asc' } },
-        { roastLevel: 'asc' },
-      ],
-    });
+    const [preferredOrigins, targets, roastedInventory, yieldStandards] = await Promise.all([
+      this.prisma.coffeeOrigin.findMany({
+        where: { isActive: true, isPreferredReserve: true },
+        orderBy: { name: 'asc' },
+      }),
+      this.prisma.reserveStockTarget.findMany({
+        where: { isActive: true },
+        include: { coffee_origins: true },
+        orderBy: [
+          { coffee_origins: { name: 'asc' } },
+          { roastLevel: 'asc' },
+        ],
+      }),
+      this.prisma.inventoryLot.findMany({
+        where: {
+          type: { in: ['ROASTED', 'PACKED'] },
+          isActive: true,
+          availableWeightKg: { gt: 0 },
+          OR: [
+            { type: { not: 'ROASTED' } },
+            { custodyStatus: 'ACCEPTED_BY_STOREKEEPER' },
+          ],
+        },
+        include: { coffee_origins: true },
+        orderBy: { createdAt: 'asc' },
+      }),
+      this.prisma.roastYieldStandard.findMany({ where: { isActive: true } }),
+    ]);
 
-    // Get current ROASTED inventory levels grouped by origin and roast level
-    const roastedInventory = await this.prisma.inventoryLot.findMany({
-      where: {
-        type: 'ROASTED',
-        isActive: true,
-      },
-      include: {
-        coffee_origins: true,
-      },
-    });
+    const defaultYieldPct =
+      yieldStandards.find((y) => y.roastLevel === 'MEDIUM')?.expectedYieldPct ?? 85;
 
-    // Build intelligent status report
-    const statusReport = targets.map(target => {
-      // Calculate current stock for this origin×roast-level combination
-      const matchingLots = roastedInventory.filter(
-        lot => lot.originId === target.originId && lot.roastLevel === target.roastLevel
+    // Build origin-based status report for the 5 preferred origins (primary business rule)
+    const originTargets = preferredOrigins.map((origin) => {
+      const targetKg = origin.reserveTargetKg > 0 ? origin.reserveTargetKg : 20;
+      const matchingLots = roastedInventory.filter((lot) => lot.originId === origin.id);
+      const currentStock = Number(
+        matchingLots.reduce((sum, lot) => sum + Number(lot.availableWeightKg || 0), 0).toFixed(2),
       );
+      const shortfall = Math.max(0, Number((targetKg - currentStock).toFixed(2)));
+      const expectedGreenInputKg =
+        shortfall > 0 ? Number((shortfall / (defaultYieldPct / 100)).toFixed(2)) : 0;
+      const surplusRatio = targetKg > 0 ? currentStock / targetKg : 1;
+      const healthScore = Math.min(100, (currentStock / (targetKg || 1)) * 100);
 
-      const currentStock = matchingLots.reduce((sum, lot) => sum + lot.availableWeightKg, 0);
-      const shortfall = Math.max(0, target.targetKg - currentStock);
-      const surplusRatio = currentStock / target.targetKg;
-      
-      // Intelligent health scoring (0-100)
-      let healthScore = Math.min(100, (currentStock / target.targetKg) * 100);
-      
-      // Status determination with thresholds
       let status: 'CRITICAL' | 'LOW' | 'WARNING' | 'OK' | 'HEALTHY' | 'SURPLUS';
       let priority: 'URGENT' | 'HIGH' | 'MEDIUM' | 'LOW' | 'NONE';
-      
+
       if (currentStock === 0) {
         status = 'CRITICAL';
         priority = 'URGENT';
-      } else if (currentStock < target.targetKg * 0.3) {
+      } else if (currentStock < targetKg * 0.3) {
         status = 'CRITICAL';
         priority = 'URGENT';
-      } else if (currentStock < target.targetKg * 0.5) {
+      } else if (currentStock < targetKg * 0.5) {
         status = 'LOW';
         priority = 'HIGH';
-      } else if (currentStock < target.targetKg * 0.8) {
+      } else if (currentStock < targetKg * 0.8) {
         status = 'WARNING';
         priority = 'MEDIUM';
-      } else if (currentStock < target.targetKg) {
+      } else if (currentStock < targetKg) {
         status = 'OK';
         priority = 'LOW';
-      } else if (currentStock < target.targetKg * 1.5) {
+      } else if (currentStock < targetKg * 1.5) {
         status = 'HEALTHY';
         priority = 'NONE';
       } else {
@@ -217,46 +345,56 @@ export class InventoryService {
         priority = 'NONE';
       }
 
-      // FIFO lot allocation (oldest first)
-      const lotsWithAge = matchingLots.map(lot => ({
-        ...lot,
-        ageInDays: Math.floor((Date.now() - new Date(lot.createdAt).getTime()) / (1000 * 60 * 60 * 24)),
-      })).sort((a, b) => b.ageInDays - a.ageInDays); // Descending: highest age (oldest) first
+      const lotsWithAge = matchingLots
+        .map((lot) => ({
+          ...lot,
+          ageInDays: Math.floor((Date.now() - new Date(lot.createdAt).getTime()) / (1000 * 60 * 60 * 24)),
+        }))
+        .sort((a, b) => b.ageInDays - a.ageInDays);
 
       return {
-        targetId: target.id,
-        origin: target.coffee_origins.name,
-        originId: target.originId,
-        roastLevel: target.roastLevel,
-        targetKg: target.targetKg,
+        targetId: origin.id,
+        origin: origin.name,
+        originId: origin.id,
+        roastLevel: 'ALL_ROASTS',
+        targetKg,
         currentStock,
         shortfall,
+        expectedYieldPct: defaultYieldPct,
+        expectedGreenInputKg,
         surplusRatio: parseFloat(surplusRatio.toFixed(2)),
         status,
         priority,
         healthScore: parseFloat(healthScore.toFixed(1)),
         lotCount: matchingLots.length,
-        lots: lotsWithAge.map(lot => ({
+        lots: lotsWithAge.map((lot) => ({
           lotNo: lot.lotNo,
+          type: lot.type,
+          roastLevel: lot.roastLevel,
+          productForm: lot.productForm,
           available: lot.availableWeightKg,
           ageInDays: lot.ageInDays,
           grade: lot.grade,
         })),
         needsReplenishment: shortfall > 0,
-        recommendedAction: this.getRecommendedAction(status, shortfall, target.targetKg),
+        recommendedAction: this.getRecommendedAction(status, shortfall, targetKg),
       };
     });
 
+    const statusReport = originTargets;
+
     // Overall system health
-    const criticalCount = statusReport.filter(r => r.status === 'CRITICAL').length;
-    const lowCount = statusReport.filter(r => r.status === 'LOW').length;
-    const warningCount = statusReport.filter(r => r.status === 'WARNING').length;
-    const healthyCount = statusReport.filter(r => r.status === 'HEALTHY' || r.status === 'SURPLUS').length;
-    const avgHealthScore = statusReport.reduce((sum, r) => sum + r.healthScore, 0) / statusReport.length;
+    const criticalCount = statusReport.filter((r) => r.status === 'CRITICAL').length;
+    const lowCount = statusReport.filter((r) => r.status === 'LOW').length;
+    const warningCount = statusReport.filter((r) => r.status === 'WARNING').length;
+    const healthyCount = statusReport.filter((r) => r.status === 'HEALTHY' || r.status === 'SURPLUS').length;
+    const avgHealthScore = statusReport.length
+      ? statusReport.reduce((sum, r) => sum + r.healthScore, 0) / statusReport.length
+      : 100;
 
     return {
       summary: {
-        totalTargets: targets.length,
+        totalTargets: statusReport.length,
         criticalCount,
         lowCount,
         warningCount,
@@ -265,6 +403,7 @@ export class InventoryService {
         systemStatus: criticalCount > 0 ? 'CRITICAL' : lowCount > 0 ? 'NEEDS_ATTENTION' : warningCount > 0 ? 'WARNING' : 'HEALTHY',
       },
       targets: statusReport,
+      customTargetsCount: targets.length,
       timestamp: new Date(),
     };
   }
@@ -306,14 +445,17 @@ export class InventoryService {
         const totalGreenAvailable = greenInventory.reduce((sum, lot) => sum + lot.availableWeightKg, 0);
 
         // Calculate roasting requirement (accounting for yield)
-        const roastLevelYields = {
-          LIGHT: 0.88,
-          MEDIUM: 0.86,
-          MEDIUM_DARK: 0.84,
-          DARK: 0.82,
+        const roastLevelYields: Record<string, number> = {
+          LIGHT: 0.87,
+          MEDIUM: 0.85,
+          MEDIUM_DARK: 0.83,
+          DARK: 0.80,
         };
 
-        const expectedYield = roastLevelYields[target.roastLevel] || 0.85;
+        const expectedYield =
+          target.expectedYieldPct && target.expectedYieldPct > 0
+            ? target.expectedYieldPct / 100
+            : roastLevelYields[target.roastLevel] || 0.85;
         const greenNeeded = target.shortfall / expectedYield;
         const canFulfill = totalGreenAvailable >= greenNeeded;
 

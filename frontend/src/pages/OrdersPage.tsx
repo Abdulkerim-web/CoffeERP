@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import api from '../lib/api';
+import { useAuthStore } from '../store/authStore';
 import Modal, { SubmitBtn, Badge } from '../components/Modal';
 import { exportOrdersPDF } from '../utils/pdfExport';
 
@@ -55,6 +56,8 @@ interface OrderLineState {
 }
 
 export default function OrdersPage() {
+  const user = useAuthStore((s) => s.user);
+  const isAccountant = user?.role === 'ACCOUNTANT';
   const [activeTab, setActiveTab] = useState<'orders' | 'approval_queue' | 'finished_goods' | 'customers'>('orders');
   const [statusFilter, setStatusFilter] = useState('ALL');
   const [searchTerm, setSearchTerm] = useState('');
@@ -119,11 +122,11 @@ export default function OrdersPage() {
       const [rOrders, rStats, rCust, rOrig, rSizes, rMats, rPacked] = await Promise.all([
         api.get('/orders?limit=100'),
         api.get('/orders/stats').catch(() => ({ data: { data: null } })),
-        api.get('/customers?limit=100').catch(() => ({ data: { data: [] } })),
-        api.get('/inventory/origins').catch(() => ({ data: { data: [] } })),
-        api.get('/packaging/package-sizes').catch(() => ({ data: { data: [] } })),
-        api.get('/packaging/materials').catch(() => ({ data: { data: [] } })),
-        api.get('/inventory?type=PACKED').catch(() => ({ data: { data: [] } })),
+        isAccountant ? Promise.resolve({ data: { data: [] } }) : api.get('/customers?limit=100').catch(() => ({ data: { data: [] } })),
+        isAccountant ? Promise.resolve({ data: { data: [] } }) : api.get('/inventory/origins').catch(() => ({ data: { data: [] } })),
+        isAccountant ? Promise.resolve({ data: { data: [] } }) : api.get('/packaging/package-sizes').catch(() => ({ data: { data: [] } })),
+        isAccountant ? Promise.resolve({ data: { data: [] } }) : api.get('/packaging/materials').catch(() => ({ data: { data: [] } })),
+        isAccountant ? Promise.resolve({ data: { data: [] } }) : api.get('/inventory?type=PACKED').catch(() => ({ data: { data: [] } })),
       ]);
 
       const ordList = Array.isArray(rOrders.data?.data) ? rOrders.data.data : [];
@@ -325,10 +328,16 @@ export default function OrdersPage() {
     setSelectedOrder(order);
     setOpenDetail(true);
     try {
-      const res = await api.get(`/orders/${order.id}/reservations`);
+      const [detailRes, res] = await Promise.all([
+        api.get(`/orders/${order.id}`),
+        api.get(`/orders/${order.id}/reservations`),
+      ]);
+      if (detailRes.data?.data) {
+        setSelectedOrder(detailRes.data.data);
+      }
       setOrderReservations(Array.isArray(res.data?.data) ? res.data.data : []);
     } catch (err) {
-      console.error('Failed to load reservations:', err);
+      console.error('Failed to load order details/reservations:', err);
       setOrderReservations([]);
     }
   }
@@ -441,28 +450,48 @@ export default function OrdersPage() {
             <span>⬇️</span> Export PDF
           </button>
 
-          <button
-            onClick={() => {
-              resetCreateForm();
-              setOpenCreate(true);
-            }}
-            style={{
-              padding: '10px 22px',
-              background: 'linear-gradient(135deg, #6366f1, #8b5cf6)',
-              border: 'none',
-              borderRadius: 8,
-              color: '#fff',
-              fontSize: 13,
-              fontWeight: 700,
-              cursor: 'pointer',
-              display: 'flex',
-              alignItems: 'center',
-              gap: 8,
-              boxShadow: '0 4px 12px rgba(99,102,241,0.3)',
-            }}
-          >
-            <span>+</span> New Sales Order
-          </button>
+          {isAccountant && (
+            <span
+              style={{
+                padding: '7px 14px',
+                borderRadius: 8,
+                background: 'rgba(212,165,116,0.14)',
+                border: '1px solid rgba(212,165,116,0.4)',
+                color: '#D4A574',
+                fontSize: 12,
+                fontWeight: 700,
+                display: 'inline-flex',
+                alignItems: 'center',
+              }}
+            >
+              👁️ View Only · Financial Context
+            </span>
+          )}
+
+          {!isAccountant && (
+            <button
+              onClick={() => {
+                resetCreateForm();
+                setOpenCreate(true);
+              }}
+              style={{
+                padding: '10px 22px',
+                background: 'linear-gradient(135deg, #6366f1, #8b5cf6)',
+                border: 'none',
+                borderRadius: 8,
+                color: '#fff',
+                fontSize: 13,
+                fontWeight: 700,
+                cursor: 'pointer',
+                display: 'flex',
+                alignItems: 'center',
+                gap: 8,
+                boxShadow: '0 4px 12px rgba(99,102,241,0.3)',
+              }}
+            >
+              <span>+</span> New Sales Order
+            </button>
+          )}
         </div>
       </div>
 
@@ -528,31 +557,37 @@ export default function OrdersPage() {
           <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 4 }}>Stock allocated & reserved</div>
         </div>
 
-        <div
-          className="card"
-          onClick={() => setActiveTab('finished_goods')}
-          style={{ padding: '1.2rem', borderTop: '4px solid #06b6d4', background: 'rgba(6,182,212,0.04)', cursor: 'pointer' }}
-        >
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <span style={{ fontSize: 12, fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase' }}>
-              Finished Goods In Store
-            </span>
-            <span style={{ fontSize: 20 }}>📦</span>
+        {!isAccountant && (
+          <div
+            className="card"
+            onClick={() => setActiveTab('finished_goods')}
+            style={{ padding: '1.2rem', borderTop: '4px solid #06b6d4', background: 'rgba(6,182,212,0.04)', cursor: 'pointer' }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <span style={{ fontSize: 12, fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase' }}>
+                Finished Goods In Store
+              </span>
+              <span style={{ fontSize: 20 }}>📦</span>
+            </div>
+            <div style={{ fontSize: 32, fontWeight: 900, color: '#06b6d4', marginTop: 8 }}>
+              {finishedGoodsBagsOnHand} <span style={{ fontSize: 14, fontWeight: 600, color: 'var(--text-muted)' }}>bags</span>
+            </div>
+            <div style={{ fontSize: 11, color: '#06b6d4', marginTop: 4, fontWeight: 600 }}>Available in WH-FINISHED</div>
           </div>
-          <div style={{ fontSize: 32, fontWeight: 900, color: '#06b6d4', marginTop: 8 }}>
-            {finishedGoodsBagsOnHand} <span style={{ fontSize: 14, fontWeight: 600, color: 'var(--text-muted)' }}>bags</span>
-          </div>
-          <div style={{ fontSize: 11, color: '#06b6d4', marginTop: 4, fontWeight: 600 }}>Available in WH-FINISHED</div>
-        </div>
+        )}
       </div>
 
       {/* Tabs Navigation */}
-      <div style={{ display: 'flex', gap: 6, borderBottom: '1px solid var(--border-subtle)', paddingBottom: 4 }}>
+      <div style={{ display: 'flex', gap: 6, borderBottom: '1px solid var(--border-subtle)', paddingBottom: 4, overflowX: 'auto', flexWrap: 'nowrap', WebkitOverflowScrolling: 'touch' as any }}>
         {[
           { key: 'orders', label: '📋 All Sales Orders', count: orders.length },
-          { key: 'approval_queue', label: '⏳ Manager Approval Queue', count: pendingApprovalCount, highlight: pendingApprovalCount > 0 },
-          { key: 'finished_goods', label: '📦 Finished Goods Stock Catalog', count: finishedGoodsStock.length },
-          { key: 'customers', label: '👥 Commercial Clients Directory', count: customers.length },
+          ...(!isAccountant
+            ? [
+                { key: 'approval_queue', label: '⏳ Manager Approval Queue', count: pendingApprovalCount, highlight: pendingApprovalCount > 0 },
+                { key: 'finished_goods', label: '📦 Finished Goods Stock Catalog', count: finishedGoodsStock.length },
+                { key: 'customers', label: '👥 Commercial Clients Directory', count: customers.length },
+              ]
+            : []),
         ].map((tab) => {
           const isActive = activeTab === tab.key;
           return (
@@ -571,6 +606,8 @@ export default function OrdersPage() {
                 display: 'flex',
                 alignItems: 'center',
                 gap: 8,
+                whiteSpace: 'nowrap',
+                flexShrink: 0,
               }}
             >
               <span>{tab.label}</span>
@@ -673,10 +710,22 @@ export default function OrdersPage() {
                             (e.currentTarget as HTMLElement).style.background = 'transparent';
                           }}
                         >
-                          <td style={{ ...tdStyle, color: '#6366f1', fontWeight: 800, fontFamily: 'monospace' }}>
-                            <span style={{ cursor: 'pointer' }} onClick={() => openDetailModal(o)}>
-                              {o.orderNo}
-                            </span>
+                          <td style={{ ...tdStyle, color: '#6366f1', fontWeight: 800, fontFamily: 'monospace', whiteSpace: 'nowrap' }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'nowrap' }}>
+                              <span style={{ cursor: 'pointer' }} onClick={() => openDetailModal(o)}>
+                                {o.orderNo}
+                              </span>
+                              {o.isUrgent && (
+                                <span style={{ padding: '1px 6px', borderRadius: 99, fontSize: 10, fontWeight: 800, background: 'rgba(239,68,68,0.18)', color: '#f87171', border: '1px solid rgba(239,68,68,0.4)', whiteSpace: 'nowrap' }}>
+                                  🚨 URGENT
+                                </span>
+                              )}
+                              {o.requiresProduction && (
+                                <span style={{ padding: '1px 6px', borderRadius: 99, fontSize: 10, fontWeight: 700, background: 'rgba(245,158,11,0.16)', color: '#fbbf24', whiteSpace: 'nowrap' }}>
+                                  🔥 Roast Needed
+                                </span>
+                              )}
+                            </div>
                           </td>
 
                           <td style={tdStyle}>
@@ -739,7 +788,7 @@ export default function OrdersPage() {
 
                           <td style={{ ...tdStyle, textAlign: 'right' }}>
                             <div style={{ display: 'flex', gap: 6, justifyContent: 'flex-end', flexWrap: 'wrap' }}>
-                              {o.status === 'DRAFT' && (
+                              {!isAccountant && o.status === 'DRAFT' && (
                                 <button
                                   onClick={() => handleSubmitDraft(o.id)}
                                   title="Submit to General Manager for Approval"
@@ -758,7 +807,7 @@ export default function OrdersPage() {
                                 </button>
                               )}
 
-                              {o.status === 'PENDING_APPROVAL' && (
+                              {!isAccountant && o.status === 'PENDING_APPROVAL' && (
                                 <button
                                   onClick={() => openReviewModal(o)}
                                   title="Manager Review & Reservation"
@@ -779,7 +828,7 @@ export default function OrdersPage() {
 
                               <button
                                 onClick={() => openDetailModal(o)}
-                                title="Inspect Order Details & Reservations"
+                                title="Inspect Order Details & Financial Context"
                                 style={{
                                   padding: '5px 8px',
                                   background: 'rgba(255,255,255,0.06)',
@@ -793,7 +842,7 @@ export default function OrdersPage() {
                                 Details
                               </button>
 
-                              {o.status !== 'CANCELLED' && o.status !== 'REJECTED' && o.status !== 'DELIVERED' && (
+                              {!isAccountant && o.status !== 'CANCELLED' && o.status !== 'REJECTED' && o.status !== 'DELIVERED' && (
                                 <button
                                   onClick={() => startCancelOrder(o)}
                                   title="Cancel Order & Release Reservations"
@@ -1592,7 +1641,7 @@ export default function OrdersPage() {
             <div style={{ fontSize: 13, fontWeight: 800, color: 'var(--text-primary)', marginBottom: 8 }}>
               📋 Ordered Product Lines
             </div>
-            <div style={{ border: '1px solid rgba(255,255,255,0.06)', borderRadius: 8, overflow: 'hidden' }}>
+            <div style={{ border: '1px solid rgba(255,255,255,0.06)', borderRadius: 8, overflowX: 'auto' }}>
               <table style={{ width: '100%', borderCollapse: 'collapse' }}>
                 <thead>
                   <tr style={{ background: 'rgba(255,255,255,0.02)' }}>
@@ -1612,7 +1661,7 @@ export default function OrdersPage() {
                           {li.coffee_origins?.name || 'Ethiopian Origin'}
                         </div>
                         <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>
-                          Roast: {li.roastLevel}
+                          Roast: {li.roastLevel}{li.packing_materials?.name ? ` · ${li.packing_materials.name}` : ''}
                         </div>
                       </td>
                       <td style={tdStyle}>
@@ -1642,6 +1691,40 @@ export default function OrdersPage() {
               Total: ETB {(selectedOrder?.totalAmount || 0).toLocaleString()}
             </div>
           </div>
+
+          {/* Financial Receivables & Delivery Status */}
+          {(selectedOrder?.customer_receivables?.length > 0 || selectedOrder?.delivery_records?.length > 0) && (
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: 12 }}>
+              {selectedOrder?.customer_receivables?.length > 0 && (
+                <div style={{ padding: '12px 14px', borderRadius: 8, background: 'rgba(16,185,129,0.06)', border: '1px solid rgba(16,185,129,0.25)' }}>
+                  <div style={{ fontSize: 11, fontWeight: 800, color: '#10b981', textTransform: 'uppercase', marginBottom: 6 }}>
+                    💳 Invoices & Receivables
+                  </div>
+                  {selectedOrder.customer_receivables.map((rec: any) => (
+                    <div key={rec.id} style={{ fontSize: 12, color: 'var(--text-secondary)', marginBottom: 4 }}>
+                      <strong>{rec.invoiceNo || 'Invoice'}</strong> · Status: <Badge status={rec.status} />
+                      <div style={{ marginTop: 2 }}>
+                        Total: ETB {Number(rec.totalAmount || 0).toLocaleString()} · Paid: ETB {Number(rec.paidAmount || 0).toLocaleString()} · Balance: <strong>ETB {Number(rec.balance || 0).toLocaleString()}</strong>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {selectedOrder?.delivery_records?.length > 0 && (
+                <div style={{ padding: '12px 14px', borderRadius: 8, background: 'rgba(6,182,212,0.06)', border: '1px solid rgba(6,182,212,0.25)' }}>
+                  <div style={{ fontSize: 11, fontWeight: 800, color: '#06b6d4', textTransform: 'uppercase', marginBottom: 6 }}>
+                    🚚 Delivery Status
+                  </div>
+                  {selectedOrder.delivery_records.map((del: any) => (
+                    <div key={del.id} style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+                      <strong>{del.deliveryNo || 'Delivery'}</strong> · <Badge status={del.status} />
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
 
           {/* Active Finished Goods Reservations */}
           <div>

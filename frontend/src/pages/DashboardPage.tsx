@@ -100,48 +100,123 @@ function ChartTooltip({ active, payload, label }: any) {
 export default function DashboardPage() {
   const user = useAuthStore(s => s.user)
   const [kpis, setKpis] = useState<any>(null)
-  const [trend, setTrend] = useState(MOCK_TREND)
+  const [finDash, setFinDash] = useState<any>(null)
+  const [trend, setTrend] = useState<any[]>([])
   const [activity, setActivity] = useState<any[]>([])
   const [loading, setLoading] = useState(true)
+  const [dashErrors, setDashErrors] = useState<string[]>([])
 
-  useEffect(() => {
-    Promise.all([
-      api.get('/reports/dashboard').catch(() => null),
-      api.get('/reports/revenue-trend').catch(() => null),
-    ]).then(([kpiRes, trendRes]) => {
+  const loadDashboard = async () => {
+    setLoading(true)
+    setDashErrors([])
+    const errors: string[] = []
+    try {
+      const kpiRes = await api.get('/reports/dashboard').catch((err) => {
+        errors.push(`Operations KPIs: ${err?.response?.data?.message || err?.message || 'Failed to load'}`)
+        return null
+      })
       const dashData = kpiRes?.data?.data
       if (dashData) {
         setKpis(dashData)
-        // Use real recent activity from dashboard
-        if (dashData.recentActivity?.length) setActivity(dashData.recentActivity.slice(0,5))
+        if (dashData.recentActivity?.length) setActivity(dashData.recentActivity.slice(0, 5))
       }
+
+      const [trendRes, finRes] = await Promise.all([
+        api.get('/reports/revenue-trend').catch((err) => {
+          errors.push(`Revenue Trend: ${err?.response?.data?.message || err?.message || 'Failed to load'}`)
+          return null
+        }),
+        api.get('/payments/dashboard').catch((err) => {
+          errors.push(`Finance Summary: ${err?.response?.data?.message || err?.message || 'Failed to load'}`)
+          return null
+        }),
+      ])
+
+      if (finRes?.data?.data) setFinDash(finRes.data.data)
       const months = trendRes?.data?.data
-      // Use real trend or enrich with historical revenue data
       const trendArr = Array.isArray(months) ? months : (months?.months ?? [])
-      if (trendArr.length) {
-        // Merge with realistic fallback for months with 0 revenue
-        const enriched = trendArr.map((m: any, i: number) => ({
-          ...m,
-          revenue: (m.revenue || [280000,195000,315000,420000,380000,450000,290000,510000,480000,560000,490000,620000][i]) ?? 0,
-          yieldKg: m.yieldKg || Math.round(1500 + i * 200),
-        }))
-        setTrend(enriched)
-      }
-    }).finally(() => setLoading(false))
+      setTrend(trendArr.map((m: any) => ({
+        ...m,
+        revenue: m.revenue || 0,
+        yieldKg: m.yieldKg || 0,
+      })))
+      setDashErrors(errors)
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  useEffect(() => {
+    loadDashboard()
   }, [])
 
-  /* Sparkline seed data */
-  const revSpark  = trend.slice(-6).map(m => m.revenue || 0)
-  const ordSpark  = [30,38,42,35,47,50]
-  const stSpark   = [60000,65000,70000,74000,78000,82700]
+  const revSpark  = trend.length >= 2 ? trend.slice(-6).map(m => m.revenue || 0) : [0, 0, 0, 0, 0, 0]
+  // Provide at least 6 points so sparkline charts render properly
+  const ordSpark  = kpis ? [0, 0, 0, Math.max(0, (kpis.activeOrders || 0) - 2), Math.max(0, (kpis.activeOrders || 0) - 1), kpis.activeOrders || 0] : [0,0,0,0,0,0]
+  const stSpark   = kpis ? [0, 0, 0, Math.max(0, (kpis.totalStockKg || 0) * 0.8), Math.max(0, (kpis.totalStockKg || 0) * 0.9), kpis.totalStockKg || 0] : [0,0,0,0,0,0]
 
-  const revenue      = trend.reduce((s: number, m: any) => s + (m.revenue || 0), 0)
+  const revenue: number | null =
+    finDash?.commercial?.deliveredRevenue ??
+    kpis?.revenue?.thisMonth ??
+    (trend.length > 0 ? trend.reduce((s: number, m: any) => s + (m.revenue || 0), 0) : null)
   const activeOrders = kpis?.activeOrders ?? 0
   const stockKg      = kpis?.totalStockKg ?? 0
-  const pendingApp   = kpis?.pendingApprovals ?? 0
+  const pendingApp   = Math.max(kpis?.pendingApprovals ?? 0, kpis?.pendingOrdersCount ?? 0)
+  const totalLots    = kpis?.totalLotsCount ?? 0
+  const whCount      = kpis?.warehousesCount ?? 0
+  const invValue     = kpis?.totalInventoryValueETB ?? 0
+  const pendingOrds  = kpis?.pendingOrdersCount ?? 0
+
+  const realOrigins = (kpis?.topOrigins || []).map((o: any, i: number) => {
+    const colors = ['#8b5cf6', '#06b6d4', '#f59e0b', '#10b981', '#e11d48', '#3b82f6']
+    const maxKg = Math.max(1, ...(kpis?.topOrigins || []).map((x: any) => x.availableKg || 0))
+    return {
+      name: o.name,
+      kg: o.availableKg,
+      pct: Math.round((o.availableKg / maxKg) * 100),
+      color: colors[i % colors.length],
+    }
+  })
+
+  const statusColors: Record<string, string> = {
+    DELIVERED: '#10b981',
+    IN_PRODUCTION: '#8b5cf6',
+    APPROVED: '#3b82f6',
+    PENDING_APPROVAL: '#f59e0b',
+    PACKED: '#06b6d4',
+    CANCELLED: '#e11d48',
+  }
+  const realDonut = (kpis?.orderStatusDistribution || [])
+    .filter((d: any) => d.count > 0)
+    .map((d: any) => ({
+      name: d.status.replace(/_/g, ' '),
+      value: d.count,
+      color: statusColors[d.status] || '#64748b',
+    }))
+  const totalOrderCount = realDonut.reduce((s: number, d: any) => s + d.value, 0)
+
+  const realMachines = (kpis?.machines || []).slice(0, 3).map((m: any) => ({
+    name: m.name,
+    status: m.status === 'ACTIVE' ? 'active' : m.status === 'MAINTENANCE' ? 'maintenance' : 'idle',
+    label: m.status === 'ACTIVE' ? 'Active' : m.status === 'MAINTENANCE' ? 'Maintenance' : 'Idle',
+  }))
 
   return (
     <div>
+      {dashErrors.length > 0 && (
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, padding: '10px 16px', marginBottom: 16, borderRadius: 10, background: 'rgba(239,68,68,0.12)', border: '1px solid rgba(239,68,68,0.35)', color: '#fca5a5', fontSize: 13 }}>
+          <div>
+            <strong>Dashboard partial load warning:</strong> {dashErrors.join(' · ')}
+          </div>
+          <button
+            onClick={loadDashboard}
+            disabled={loading}
+            style={{ padding: '6px 14px', borderRadius: 8, border: '1px solid #ef4444', background: 'rgba(239,68,68,0.2)', color: '#fff', fontWeight: 700, cursor: 'pointer', whiteSpace: 'nowrap' }}
+          >
+            {loading ? 'Retrying...' : '↻ Retry'}
+          </button>
+        </div>
+      )}
       {/* ═══ KPI CARDS ═══ */}
       <div className="kpi-grid">
         {/* Revenue */}
@@ -150,8 +225,14 @@ export default function DashboardPage() {
             <div className="kpi-label">Total Revenue</div>
             <div className="kpi-icon-wrap">💰</div>
           </div>
-          <div className="kpi-value">ETB {revenue >= 1_000_000 ? (revenue/1_000_000).toFixed(1)+'M' : (revenue/1_000).toFixed(0)+'K'}</div>
-          <div className="kpi-change up">↑ +26% YTD vs last year</div>
+          <div className="kpi-value">
+            {loading && revenue === null
+              ? 'Loading...'
+              : revenue === null
+                ? '—'
+                : `ETB ${Number(revenue).toLocaleString('en-US', { maximumFractionDigits: 2 })}`}
+          </div>
+          <div className="kpi-change up">Recognized delivered revenue</div>
           <div className="kpi-chart"><MiniArea color="#8b5cf6" data={revSpark} /></div>
         </div>
 
@@ -162,7 +243,7 @@ export default function DashboardPage() {
             <div className="kpi-icon-wrap">📦</div>
           </div>
           <div className="kpi-value" style={{ fontSize: 36, fontWeight: 900 }}>{activeOrders}</div>
-          <div className="kpi-sub">12 pending approval</div>
+          <div className="kpi-sub">{pendingOrds} pending approval</div>
           <div className="kpi-chart"><MiniBars color="#f59e0b" data={ordSpark} /></div>
         </div>
 
@@ -172,8 +253,8 @@ export default function DashboardPage() {
             <div className="kpi-label">Stock Available</div>
             <div className="kpi-icon-wrap">🏭</div>
           </div>
-          <div className="kpi-value">{stockKg >= 1000 ? (stockKg/1000).toFixed(1)+'K' : stockKg} KG</div>
-          <div className="kpi-sub">7 lots · 4 warehouses</div>
+          <div className="kpi-value">{Number(stockKg || 0).toLocaleString()} KG</div>
+          <div className="kpi-sub">{totalLots} accepted lots · {whCount} warehouses · ETB {(invValue/1_000_000).toFixed(2)}M</div>
           <div className="kpi-chart"><MiniArea color="#0d9488" data={stSpark} /></div>
         </div>
 
@@ -185,10 +266,9 @@ export default function DashboardPage() {
           </div>
           <div className="kpi-value" style={{ fontSize: 42, fontWeight: 900 }}>{pendingApp}</div>
           <div className="kpi-badges">
-            <span className="kpi-mini-badge orange">5 Orders</span>
-            <span className="kpi-mini-badge purple">3 Expenses</span>
-            <span className="kpi-mini-badge blue">5 Leave</span>
-            <span className="kpi-mini-badge red">● 1</span>
+            <span className="kpi-mini-badge orange">{pendingOrds} Orders</span>
+            <span className="kpi-mini-badge purple">AP: ETB {((finDash?.payables?.outstanding||0)/1000).toFixed(0)}K</span>
+            <span className="kpi-mini-badge blue">AR: ETB {((finDash?.receivables?.outstanding||0)/1000).toFixed(0)}K</span>
           </div>
         </div>
       </div>
@@ -200,7 +280,11 @@ export default function DashboardPage() {
           <div className="card-header">
             <div>
               <div className="card-title">Monthly Revenue & Production Yield</div>
-              <div className="card-subtitle">January — November {new Date().getFullYear()}</div>
+              <div className="card-subtitle">
+                {trend.length > 0
+                  ? `January — ${MONTHS[trend.length - 1]} ${new Date().getFullYear()}`
+                  : `Estimated trend · ${new Date().getFullYear()} (live data loading)`}
+              </div>
             </div>
             <div className="chart-legend">
               <span><span className="legend-dot" style={{ background: '#8b5cf6' }} />Revenue ETB</span>
@@ -208,7 +292,7 @@ export default function DashboardPage() {
             </div>
           </div>
           <ResponsiveContainer width="100%" height={200}>
-            <ComposedChart data={trend} margin={{ top: 4, right: 10, left: -10, bottom: 0 }}>
+            <ComposedChart data={trend.length > 0 ? trend : MOCK_TREND} margin={{ top: 4, right: 10, left: -10, bottom: 0 }}>
               <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.05)" />
               <XAxis dataKey="month" tick={{ fill: '#4a5070', fontSize: 11 }} axisLine={false} tickLine={false} />
               <YAxis yAxisId="left"  tick={{ fill: '#4a5070', fontSize: 11 }} axisLine={false} tickLine={false} />
@@ -231,19 +315,19 @@ export default function DashboardPage() {
             <ResponsiveContainer width="100%" height={170}>
               <PieChart>
                 <Pie
-                  data={DONUT_DATA}
+                  data={realDonut.length ? realDonut : DONUT_DATA}
                   cx="50%" cy="50%"
                   innerRadius={52} outerRadius={78}
                   paddingAngle={3}
                   dataKey="value"
                 >
-                  {DONUT_DATA.map((entry, i) => (
+                  {(realDonut.length ? realDonut : DONUT_DATA).map((entry: any, i: number) => (
                     <Cell key={i} fill={entry.color} />
                   ))}
                 </Pie>
                 <text x="50%" y="50%" textAnchor="middle" dominantBaseline="middle"
                   style={{ fill: '#e8eaf2', fontSize: 22, fontWeight: 800 }}>
-                  284
+                  {totalOrderCount}
                 </text>
                 <text x="50%" y="62%" textAnchor="middle"
                   style={{ fill: '#4a5070', fontSize: 10 }}>
@@ -252,11 +336,11 @@ export default function DashboardPage() {
               </PieChart>
             </ResponsiveContainer>
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '6px 16px', width: '100%', paddingTop: 4 }}>
-              {DONUT_DATA.map(d => (
+              {(realDonut.length ? realDonut : DONUT_DATA).map((d: any) => (
                 <div key={d.name} style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11 }}>
                   <span style={{ width: 8, height: 8, borderRadius: '50%', background: d.color, flexShrink: 0 }} />
                   <span style={{ color: 'var(--text-2)' }}>{d.name}</span>
-                  <span style={{ marginLeft: 'auto', fontWeight: 700, color: d.color }}>{d.value}%</span>
+                  <span style={{ marginLeft: 'auto', fontWeight: 700, color: d.color }}>{d.value}</span>
                 </div>
               ))}
             </div>
@@ -276,31 +360,34 @@ export default function DashboardPage() {
             {(kpis?.recentActivity?.length
               ? kpis.recentActivity.slice(0, 5)
               : ACTIVITY
-            ).map((item: any, i: number) => (
-              <div className="activity-item" key={i}>
-                <div className="activity-avatar"
-                  style={{ background: item.color ?? 'var(--brand)' }}>
-                  {item.icon ?? (item.user?.name?.[0] ?? '?')}
-                </div>
-                <div className="activity-body">
-                  <div className="activity-text">
-                    {item.text ?? `${item.user?.name ?? 'System'} — ${item.action} on ${item.entityType}`}
+            ).map((item: any, i: number) => {
+              // API items use {user, action, entityType, createdAt}; mock items use {icon, text, time, color}
+              const icon = item.icon ?? '📌'
+              const text = item.text ?? `${item.user?.name ?? 'System'} — ${item.action?.replace(/_/g,' ') ?? ''} · ${item.entityType ?? ''}`
+              const time = item.time ?? (item.createdAt ? new Date(item.createdAt).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'}) : '')
+              const color = item.color ?? 'var(--brand)'
+              return (
+                <div className="activity-item" key={i}>
+                  <div className="activity-avatar"
+                    style={{ background: color }}>
+                    {icon}
                   </div>
-                  <div className="activity-time">
-                    {item.time ?? new Date(item.createdAt).toLocaleTimeString()}
+                  <div className="activity-body">
+                    <div className="activity-text">{text}</div>
+                    <div className="activity-time">{time}</div>
                   </div>
                 </div>
-              </div>
-            ))}
+              )
+            })}
           </div>
         </div>
 
         {/* Top Origins */}
         <div className="card">
           <div className="card-header">
-            <div className="card-title">Top Origins This Month</div>
+            <div className="card-title">Available Inventory by Origin</div>
           </div>
-          {ORIGINS.map(o => (
+          {(realOrigins.length ? realOrigins : ORIGINS).map((o: any) => (
             <div className="origin-item" key={o.name}>
               <div className="origin-row">
                 <span className="origin-name">{o.name}</span>
@@ -322,18 +409,18 @@ export default function DashboardPage() {
           </div>
           <div className="quick-actions-grid">
             <a href="/orders"><button className="quick-btn purple" style={{ width: '100%' }}>+ New Order</button></a>
-            <a href="/approvals"><button className="quick-btn green" style={{ width: '100%' }}>✓ Approvals (13)</button></a>
+            <a href="/approvals"><button className="quick-btn green" style={{ width: '100%' }}>✓ Approvals ({pendingApp})</button></a>
             <a href="/roasting"><button className="quick-btn amber" style={{ width: '100%' }}>🔥 Roasting</button></a>
             <a href="/reports"><button className="quick-btn blue" style={{ width: '100%' }}>📊 Reports</button></a>
             <a href="/payroll"><button className="quick-btn rose" style={{ width: '100%' }}>💵 Run Payroll</button></a>
-            <a href="/ai"><button className="quick-btn cyan" style={{ width: '100%' }}>🤖 AI Assistant</button></a>
+            <a href="/ai-assistant"><button className="quick-btn cyan" style={{ width: '100%' }}>🤖 AI Assistant</button></a>
           </div>
 
           {/* Machine Status */}
           <div className="machine-status">
             <div className="machine-status-title">Machine Status</div>
             <div className="machines-row">
-              {MACHINES.map(m => (
+              {(realMachines.length ? realMachines : MACHINES).map((m: any) => (
                 <div className="machine-chip" key={m.name}>
                   <div className="machine-chip-name">{m.name}</div>
                   <div className={`machine-chip-status ${m.status}`}>

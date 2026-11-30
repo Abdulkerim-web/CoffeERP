@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import api from '../lib/api';
+import { useAuthStore } from '../store/authStore';
 import Modal, { Badge } from '../components/Modal';
 
 const thStyle: React.CSSProperties = {
@@ -48,9 +49,12 @@ export default function PackagingPage() {
 
   // Modals state
   const [openCreate, setOpenCreate] = useState(false);
+  const [openAssignLots, setOpenAssignLots] = useState(false);
   const [openStart, setOpenStart] = useState(false);
   const [openComplete, setOpenComplete] = useState(false);
   const [openReplenish, setOpenReplenish] = useState(false);
+  const user = useAuthStore((s) => s.user);
+  const isStorekeeper = user?.role === 'STORE_KEEPER';
   const [openTraceability, setOpenTraceability] = useState(false);
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -72,6 +76,7 @@ export default function PackagingPage() {
   });
   const [eligibleBulkLots, setEligibleBulkLots] = useState<any[]>([]);
   const [lotAllocations, setLotAllocations] = useState<Record<string, number>>({});
+  const [assignNetKg, setAssignNetKg] = useState<string>('');
 
   // Start Job Form
   const [startForm, setStartForm] = useState({
@@ -161,14 +166,24 @@ export default function PackagingPage() {
     }
   }
 
-  async function loadEligibleBulkLots(productForm: 'WHOLE_BEAN' | 'GROUND', originId: string, roastLevel: string) {
+  async function loadEligibleBulkLots(
+    productForm: 'WHOLE_BEAN' | 'GROUND',
+    originId: string,
+    roastLevel: string,
+    targetQuantity?: number,
+    targetPackageSizeId?: string,
+  ) {
     try {
       const res = await api.get('/packaging/eligible-bulk-lots', {
         params: { productForm, originId, roastLevel },
       });
       const lots = Array.isArray(res.data?.data) ? res.data.data : [];
       setEligibleBulkLots(lots);
-      autoAllocateFIFO(lots, createForm.plannedQuantity, createForm.packageSizeId);
+      autoAllocateFIFO(
+        lots,
+        targetQuantity ?? createForm.plannedQuantity,
+        targetPackageSizeId ?? createForm.packageSizeId,
+      );
     } catch (err) {
       console.error('Failed to load eligible bulk lots:', err);
       setEligibleBulkLots([]);
@@ -188,7 +203,8 @@ export default function PackagingPage() {
 
     for (const lot of lots) {
       if (neededKg <= 0) break;
-      const avail = lot.availableWeightKg || 0;
+      const protectedReserveKg = Number(lot.isReserveStock ? (lot.reserveAllocatedKg || 0) : 0);
+      const avail = Math.max(0, Number(((lot.availableWeightKg || 0) - protectedReserveKg).toFixed(2)));
       if (avail > 0) {
         const alloc = Math.min(avail, neededKg);
         allocations[lot.id] = Number(alloc.toFixed(2));
@@ -429,34 +445,36 @@ export default function PackagingPage() {
         </div>
 
         <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap' }}>
-          <button
-            onClick={() => {
-              if (materials.length > 0) openReplenishModal(materials[0]);
-            }}
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: '0.4rem',
-              padding: '0.65rem 1rem',
-              fontWeight: 600,
-              fontSize: '0.85rem',
-              borderRadius: 8,
-              border: '1px solid rgba(255,255,255,0.12)',
-              background: 'rgba(255,255,255,0.05)',
-              color: 'var(--text-primary)',
-              cursor: 'pointer',
-            }}
-          >
-            <span>🏷️</span>
-            <span>Replenish Materials</span>
-          </button>
+          {isStorekeeper && (
+            <>
+              <button
+                onClick={() => {
+                  if (materials.length > 0) openReplenishModal(materials[0]);
+                }}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '0.4rem',
+                  padding: '0.65rem 1rem',
+                  fontWeight: 600,
+                  fontSize: '0.85rem',
+                  borderRadius: 8,
+                  border: '1px solid rgba(255,255,255,0.12)',
+                  background: 'rgba(255,255,255,0.05)',
+                  color: 'var(--text-primary)',
+                  cursor: 'pointer',
+                }}
+              >
+                <span>🏷️</span>
+                <span>Replenish Materials</span>
+              </button>
 
-          <button
-            onClick={() => {
-              setErrorMsg(null);
-              setOpenCreate(true);
-            }}
-            className="btn-primary"
+              <button
+                onClick={() => {
+                  setErrorMsg(null);
+                  setOpenCreate(true);
+                }}
+                className="btn-primary"
             style={{
               display: 'flex',
               alignItems: 'center',
@@ -472,6 +490,8 @@ export default function PackagingPage() {
             <span>➕</span>
             <span>Schedule Packaging Job</span>
           </button>
+            </>
+          )}
         </div>
       </div>
 
@@ -674,7 +694,19 @@ export default function PackagingPage() {
                           onMouseEnter={(e) => ((e.currentTarget as HTMLElement).style.background = 'rgba(255,255,255,0.02)')}
                           onMouseLeave={(e) => ((e.currentTarget as HTMLElement).style.background = 'transparent')}
                         >
-                          <td style={{ ...tdStyle, fontWeight: 700, color: '#8b5cf6' }}>{j.jobNo}</td>
+                          <td style={{ ...tdStyle, fontWeight: 700, color: '#8b5cf6' }}>
+                            <div>{j.jobNo}</div>
+                            {j.orders && (
+                              <div style={{ display: 'flex', gap: 4, alignItems: 'center', marginTop: 3, flexWrap: 'wrap' }}>
+                                <span style={{ fontSize: 10, color: '#94a3b8', fontFamily: 'monospace' }}>{j.orders.orderNo}</span>
+                                {j.orders.isUrgent && (
+                                  <span style={{ padding: '1px 6px', borderRadius: 99, fontSize: 9.5, fontWeight: 800, background: 'rgba(239,68,68,0.18)', color: '#f87171', border: '1px solid rgba(239,68,68,0.4)' }}>
+                                    🚨 URGENT
+                                  </span>
+                                )}
+                              </div>
+                            )}
+                          </td>
 
                           <td style={tdStyle}>
                             <span
@@ -737,23 +769,54 @@ export default function PackagingPage() {
 
                           <td style={{ ...tdStyle, textAlign: 'right' }}>
                             <div style={{ display: 'flex', gap: '0.4rem', justifyContent: 'flex-end', flexWrap: 'wrap' }}>
-                              {j.status === 'SCHEDULED' && (
+                              {isStorekeeper && (j.status === 'SCHEDULED' || j.status === 'PENDING') && (
                                 <>
-                                  <button
-                                    onClick={() => openStartModal(j)}
-                                    style={{
-                                      padding: '4px 10px',
-                                      fontSize: '0.74rem',
-                                      fontWeight: 700,
-                                      borderRadius: 6,
-                                      border: '1px solid #3b82f6',
-                                      background: 'rgba(59,130,246,0.12)',
-                                      color: '#3b82f6',
-                                      cursor: 'pointer',
-                                    }}
-                                  >
-                                    ▶ Start
-                                  </button>
+                                  {(!j.packing_job_lots || j.packing_job_lots.length === 0) ? (
+                                    <button
+                                      onClick={async () => {
+                                        setSelectedJob(j);
+                                        setErrorMsg(null);
+                                        const targetWeight = Number(j.totalWeightKg || (j.plannedQuantity * (j.package_sizes?.weightKg || 1)) || 0);
+                                        setAssignNetKg(String(targetWeight));
+                                        await loadEligibleBulkLots(
+                                          j.productForm || 'WHOLE_BEAN',
+                                          j.originId,
+                                          j.roastLevel,
+                                          j.plannedQuantity || j.quantity,
+                                          j.packageSizeId,
+                                        );
+                                        setOpenAssignLots(true);
+                                      }}
+                                      style={{
+                                        padding: '4px 10px',
+                                        fontSize: '0.74rem',
+                                        fontWeight: 700,
+                                        borderRadius: 6,
+                                        border: '1px solid #f59e0b',
+                                        background: 'rgba(245,158,11,0.12)',
+                                        color: '#f59e0b',
+                                        cursor: 'pointer',
+                                      }}
+                                    >
+                                      📦 Assign Bulk Lot
+                                    </button>
+                                  ) : (
+                                    <button
+                                      onClick={() => openStartModal(j)}
+                                      style={{
+                                        padding: '4px 10px',
+                                        fontSize: '0.74rem',
+                                        fontWeight: 700,
+                                        borderRadius: 6,
+                                        border: '1px solid #3b82f6',
+                                        background: 'rgba(59,130,246,0.12)',
+                                        color: '#3b82f6',
+                                        cursor: 'pointer',
+                                      }}
+                                    >
+                                      ▶ Start
+                                    </button>
+                                  )}
                                   <button
                                     onClick={() => handleCancelJob(j)}
                                     style={{
@@ -772,7 +835,7 @@ export default function PackagingPage() {
                                 </>
                               )}
 
-                              {j.status === 'IN_PROGRESS' && (
+                              {isStorekeeper && j.status === 'IN_PROGRESS' && (
                                 <button
                                   onClick={() => openCompleteModal(j)}
                                   style={{
@@ -1743,6 +1806,163 @@ export default function PackagingPage() {
         ) : (
           <div style={{ padding: '2rem', textAlign: 'center', color: 'var(--text-muted)' }}>Loading genealogy...</div>
         )}
+      </Modal>
+      {/* Assign Bulk Lots Modal (Streamlined: Net kg to be packed -> Auto-FIFO + Start) */}
+      <Modal
+        open={openAssignLots}
+        onClose={() => { if (!saving) { setOpenAssignLots(false); setSelectedJob(null); setLotAllocations({}); setErrorMsg(null); } }}
+        title={`Pack Coffee — ${selectedJob?.jobNo || ''}`}
+        icon="📦"
+        width={520}
+      >
+        {selectedJob && (() => {
+          const targetKg = Number(selectedJob.totalWeightKg || (selectedJob.plannedQuantity * (selectedJob.package_sizes?.weightKg || 1)));
+          const eligibleLotsWithCap = eligibleBulkLots.map((lot: any) => {
+            const protectedReserveKg = Number(lot.isReserveStock ? (lot.reserveAllocatedKg || 0) : 0);
+            const rawAvail = Math.max(0, Number(lot.availableWeightKg || 0) - protectedReserveKg);
+            const maxAllocatableKg = Math.floor((rawAvail + 1e-9) * 100) / 100;
+            return { ...lot, protectedReserveKg, maxAllocatableKg };
+          });
+          const totalEligibleKg = Number(
+            eligibleLotsWithCap.reduce((s: number, l: any) => s + l.maxAllocatableKg, 0).toFixed(2),
+          );
+          const netKg = Number(assignNetKg);
+          const isValidNetKg = Number.isFinite(netKg) && netKg > 0 && netKg <= Math.min(targetKg, totalEligibleKg) + 0.05;
+
+          // Compute FIFO allocation automatically from the entered Net kg
+          let rem = Number.isFinite(netKg) && netKg > 0 ? netKg : 0;
+          const autoLots: { lotId: string; lotNo: string; quantityKg: number }[] = [];
+          for (const lot of eligibleLotsWithCap) {
+            if (rem <= 0) break;
+            if (lot.maxAllocatableKg > 0) {
+              const take = Number(Math.min(lot.maxAllocatableKg, rem).toFixed(2));
+              if (take > 0) {
+                autoLots.push({ lotId: lot.id, lotNo: lot.lotNo, quantityKg: take });
+                rem = Number((rem - take).toFixed(2));
+              }
+            }
+          }
+
+          return (
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (saving) return;
+                if (!Number.isFinite(netKg) || netKg <= 0) {
+                  setErrorMsg('Please enter the net kg to be packed.');
+                  return;
+                }
+                if (netKg > targetKg + 0.05) {
+                  setErrorMsg(`Net kg (${netKg} kg) cannot exceed order/job target (${targetKg} kg).`);
+                  return;
+                }
+                if (netKg > totalEligibleKg + 0.05) {
+                  setErrorMsg(`Only ${totalEligibleKg} kg of accepted non-reserve coffee is available.`);
+                  return;
+                }
+                if (autoLots.length === 0) {
+                  setErrorMsg('No eligible accepted bulk coffee lots available.');
+                  return;
+                }
+                setSaving(true);
+                setErrorMsg(null);
+                try {
+                  await api.post(`/packaging/${selectedJob.id}/assign-lots`, {
+                    lots: autoLots.map((l) => ({ lotId: l.lotId, quantityKg: l.quantityKg })),
+                  });
+                  await api.post(`/packaging/${selectedJob.id}/start`, {
+                    notes: `Net ${netKg} kg assigned & started by Storekeeper`,
+                  });
+                  setOpenAssignLots(false);
+                  setSelectedJob(null);
+                  setLotAllocations({});
+                  await loadAll();
+                } catch (err: any) {
+                  setErrorMsg(err?.response?.data?.message ?? 'Failed to assign and start packaging');
+                } finally {
+                  setSaving(false);
+                }
+              }}
+              style={{ display: 'flex', flexDirection: 'column', gap: 14 }}
+            >
+              {errorMsg && (
+                <div style={{ padding: '10px 12px', borderRadius: 8, background: 'rgba(239,68,68,0.14)', border: '1px solid #ef4444', color: '#f87171', fontSize: 12.5, fontWeight: 600 }}>
+                  ⚠️ {errorMsg}
+                </div>
+              )}
+
+              <div style={{ padding: '12px 14px', borderRadius: 10, background: 'rgba(99,102,241,0.08)', border: '1px solid rgba(99,102,241,0.25)', fontSize: 13 }}>
+                <div style={{ fontWeight: 800, color: 'var(--text-primary)' }}>
+                  {selectedJob.coffee_origins?.name} · {selectedJob.roastLevel} · {selectedJob.productForm === 'GROUND' ? 'Ground Coffee' : 'Whole Roasted Beans'}
+                  {selectedJob.orders ? ` · ${selectedJob.orders.orderNo}` : ''}
+                </div>
+                <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 4 }}>
+                  Order Target: <strong>{targetKg} kg</strong> ({selectedJob.plannedQuantity || selectedJob.quantity} × {selectedJob.package_sizes?.name || '1kg'}) · Accepted Eligible Stock: <strong style={{ color: totalEligibleKg > 0 ? '#34d399' : '#f87171' }}>{totalEligibleKg} kg</strong>
+                </div>
+              </div>
+
+              {eligibleLotsWithCap.length === 0 || totalEligibleKg <= 0 ? (
+                <div style={{ padding: '1.25rem', textAlign: 'center', color: '#f59e0b', fontSize: 13, background: 'rgba(245,158,11,0.08)', borderRadius: 8 }}>
+                  No accepted {selectedJob.productForm === 'GROUND' ? 'GROUND' : 'ROASTED'} bulk coffee available for this origin and roast level. Accept receipt in <strong>Roasted Receiving</strong> first.
+                </div>
+              ) : (
+                <>
+                  <div>
+                    <label style={{ fontSize: 13, fontWeight: 800, color: 'var(--text-primary)', display: 'block', marginBottom: 6 }}>
+                      Net Coffee to Be Packed (kg) *
+                    </label>
+                    <input
+                      type="number"
+                      className="modal-input"
+                      min={0.01}
+                      max={Math.min(targetKg, totalEligibleKg)}
+                      step="any"
+                      required
+                      autoFocus
+                      value={assignNetKg}
+                      onChange={(e) => setAssignNetKg(e.target.value)}
+                      placeholder={`e.g. ${Math.min(targetKg, totalEligibleKg)}`}
+                      style={{ fontSize: 18, fontWeight: 800, padding: '10px 14px', width: '100%' }}
+                    />
+                  </div>
+
+                  {autoLots.length > 0 && (
+                    <div style={{ padding: '8px 12px', borderRadius: 8, background: 'rgba(16,185,129,0.08)', border: '1px solid rgba(16,185,129,0.25)', fontSize: 12, color: '#34d399' }}>
+                      <strong>Auto-FIFO Allocation:</strong> {autoLots.map((l) => `${l.lotNo} (${l.quantityKg} kg)`).join(' + ')}
+                    </div>
+                  )}
+                </>
+              )}
+
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10, marginTop: 4 }}>
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => { setOpenAssignLots(false); setSelectedJob(null); setLotAllocations({}); setErrorMsg(null); }}
+                  style={{ padding: '9px 16px', borderRadius: 8, background: 'rgba(255,255,255,0.06)', border: 'none', color: 'var(--text-primary)', cursor: 'pointer', fontWeight: 600 }}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={saving || !isValidNetKg}
+                  style={{
+                    padding: '9px 20px',
+                    borderRadius: 8,
+                    border: 'none',
+                    background: 'linear-gradient(135deg,#10b981,#059669)',
+                    color: '#fff',
+                    fontWeight: 800,
+                    cursor: saving || !isValidNetKg ? 'not-allowed' : 'pointer',
+                    opacity: saving || !isValidNetKg ? 0.6 : 1,
+                  }}
+                >
+                  {saving ? 'Starting Packaging...' : `✅ Confirm & Start Packaging (${Number.isFinite(netKg) && netKg > 0 ? netKg : 0} kg)`}
+                </button>
+              </div>
+            </form>
+          );
+        })()}
       </Modal>
     </div>
   );

@@ -1,5 +1,6 @@
 import { Controller, Post, Get, Body, UseGuards, HttpCode, HttpStatus } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
+import { ThrottlerGuard } from '@nestjs/throttler';
 import { MfaService } from './mfa.service';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
@@ -51,16 +52,20 @@ export class MfaController {
   }
 
   /**
-   * Verify TOTP during login
+   * Verify TOTP during login (authenticated second-factor verification).
+   *
+   * Security fix: Requires JwtAuthGuard + ThrottlerGuard and derives userId from
+   * the authenticated JWT (@CurrentUser) instead of trusting a body-supplied userId.
    */
   @Post('/totp/verify-login')
+  @UseGuards(JwtAuthGuard, ThrottlerGuard)
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Verify TOTP during login' })
   async verifyTotpLogin(
-    @Body('userId') userId: string,
+    @CurrentUser() user: any,
     @Body('token') token: string,
   ): Promise<any> {
-    const isValid = await this.mfaService.verifyTotpToken(userId, token);
+    const isValid = await this.mfaService.verifyTotpToken(user.id, token);
 
     if (!isValid) {
       return {
@@ -88,11 +93,12 @@ export class MfaController {
     @CurrentUser() user: any,
     @Body('phoneNumber') phoneNumber: string,
   ): Promise<any> {
-    const otp = await this.mfaService.generateSmsOtp(user.id, phoneNumber);
+    // OTP is generated and sent via SMS channel; it is NOT returned in the response.
+    await this.mfaService.generateSmsOtp(user.id, phoneNumber);
 
     return {
       success: true,
-      data: { otp }, // Return for testing; remove in production
+      data: null, // OTP removed from response — delivered via SMS only
       message: 'SMS OTP sent to your phone',
     };
   }
@@ -127,11 +133,12 @@ export class MfaController {
   async generateEmailOtp(
     @CurrentUser() user: any,
   ): Promise<any> {
-    const otp = await this.mfaService.generateEmailOtp(user.id, user.email);
+    // OTP is generated and sent via email channel; it is NOT returned in the response.
+    await this.mfaService.generateEmailOtp(user.id, user.email);
 
     return {
       success: true,
-      data: { otp }, // Return for testing; remove in production
+      data: null, // OTP removed from response — delivered via email only
       message: 'Email OTP sent to your email address',
     };
   }

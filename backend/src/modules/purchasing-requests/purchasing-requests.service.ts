@@ -584,17 +584,8 @@ export class PurchasingRequestsService {
       },
     });
 
-    // Notify supplier about PO creation
-    if (request.suppliers.userId) {
-      await this.notificationsService.create({
-        userId: request.suppliers.userId,
-        type: 'PURCHASE_ORDER',
-        title: 'Purchase Order Created',
-        message: `Purchase Order ${orderNo} has been created for ${finalQuantityKg} kg at ETB ${finalPricePerKg}/kg. Total: ETB ${finalTotalAmount.toLocaleString()}`,
-        entityType: 'PURCHASE_ORDER',
-        entityId: purchaseOrder.id,
-      });
-    }
+    // Stage 1: Notify Storekeeper, Manager, Operational Users, and Supplier
+    await this.notificationsService.notifyPurchaseOrderCreated(purchaseOrder);
 
     return purchaseOrder;
   }

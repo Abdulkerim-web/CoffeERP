@@ -41,4 +41,14 @@ export class ReportsController {
     const data = await this.reportsService.getMonthlyRevenueTrend();
     return { success: true, data, message: 'Revenue trend generated' };
   }
+
+  @Get('coffee-sales-breakdown')
+  @ApiOperation({ summary: 'Sales volume and revenue breakdown by origin, category, roast, form, and packaging' })
+  async coffeeSalesBreakdown(@Query('from') from?: string, @Query('to') to?: string) {
+    const data = await this.reportsService.getCoffeeSalesBreakdown(
+      from ? new Date(from) : undefined,
+      to ? new Date(to) : undefined,
+    );
+    return { success: true, data, message: 'Coffee sales breakdown generated' };
+  }
 }

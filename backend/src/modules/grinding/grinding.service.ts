@@ -103,6 +103,7 @@ export class GrindingService {
       type: 'ROASTED',
       isActive: true,
       availableWeightKg: { gt: 0 },
+      custodyStatus: 'ACCEPTED_BY_STOREKEEPER',
     };
 
     if (originId) {
@@ -415,6 +416,12 @@ export class GrindingService {
       if (lot.type !== 'ROASTED') {
         throw new BadRequestException(
           `Lot ${lot.lotNo} has type "${lot.type}". Only ROASTED whole bean inventory lots can be used for grinding.`,
+        );
+      }
+
+      if ((lot as any).custodyStatus && (lot as any).custodyStatus !== 'ACCEPTED_BY_STOREKEEPER') {
+        throw new BadRequestException(
+          `Lot ${lot.lotNo} is in custody status "${(lot as any).custodyStatus}" and cannot be ground until Storekeeper accepts receipt.`,
         );
       }
 

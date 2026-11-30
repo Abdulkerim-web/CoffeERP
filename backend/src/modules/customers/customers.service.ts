@@ -79,6 +79,7 @@ export class CustomersService {
         orderBy: { [sortBy]: order },
         include: {
           customer_branches: { where: { isMain: true } },
+          sales_representative: { select: { id: true, repCode: true, fullName: true, status: true } },
           _count: { select: { orders: true } },
         },
       }),
@@ -93,6 +94,16 @@ export class CustomersService {
       where: { id },
       include: {
         customer_branches: true,
+        sales_representative: { select: { id: true, repCode: true, fullName: true, status: true } },
+        attribution_audits: {
+          orderBy: { correctedAt: 'desc' },
+          take: 10,
+          include: {
+            previous_sales_rep: { select: { repCode: true, fullName: true } },
+            new_sales_rep: { select: { repCode: true, fullName: true } },
+            corrected_by: { select: { name: true, email: true } },
+          },
+        },
         customer_sales_reps: { include: { users: { select: { name: true, email: true } } } },
         customer_receivables: { where: { status: { not: 'PAID' } }, take: 5, orderBy: { createdAt: 'desc' } },
         orders: {

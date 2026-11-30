@@ -35,6 +35,7 @@ export default function RoastingPage() {
 
   const [jobs, setJobs] = useState<any[]>([]);
   const [batches, setBatches] = useState<any[]>([]);
+  const [orderQueue, setOrderQueue] = useState<any[]>([]);
   const [eligibleLots, setEligibleLots] = useState<any[]>([]);
   const [origins, setOrigins] = useState<any[]>([]);
   const [machines, setMachines] = useState<any[]>([]);
@@ -55,6 +56,7 @@ export default function RoastingPage() {
 
   // Create Job Form
   const [createForm, setCreateForm] = useState({
+    orderId: '',
     originId: '',
     roastLevel: 'MEDIUM',
     targetWeightKg: 100,
@@ -99,13 +101,14 @@ export default function RoastingPage() {
   async function loadAll() {
     setLoading(true);
     try {
-      const [rJobs, rBatches, rStats, rOrigins, rMachines, rWh] = await Promise.all([
+      const [rJobs, rBatches, rStats, rOrigins, rMachines, rWh, rQueue] = await Promise.all([
         api.get('/roasting'),
         api.get('/roasting/batches'),
         api.get('/roasting/stats'),
         api.get('/inventory/origins'),
         api.get('/machines'),
         api.get('/inventory/warehouses'),
+        api.get('/roasting/order-queue').catch(() => ({ data: { data: [] } })),
       ]);
 
       setJobs(Array.isArray(rJobs.data?.data) ? rJobs.data.data : []);
@@ -114,6 +117,7 @@ export default function RoastingPage() {
       setOrigins(Array.isArray(rOrigins.data?.data) ? rOrigins.data.data : []);
       setMachines((Array.isArray(rMachines.data?.data) ? rMachines.data.data : []).filter((m: any) => m.type === 'ROASTER'));
       setWarehouses(Array.isArray(rWh.data?.data) ? rWh.data.data : []);
+      setOrderQueue(Array.isArray(rQueue.data?.data) ? rQueue.data.data : []);
     } catch (err) {
       console.error('Failed to load roasting data:', err);
     } finally {
@@ -174,6 +178,7 @@ export default function RoastingPage() {
         targetWeightKg: targetKg,
         lots,
       };
+      if (createForm.orderId) payload.orderId = createForm.orderId;
 
       if (createForm.machineId) payload.machineId = createForm.machineId;
       if (createForm.scheduledAt) payload.scheduledAt = new Date(createForm.scheduledAt).toISOString();
@@ -213,43 +218,85 @@ export default function RoastingPage() {
 
   async function submitCompleteBatch(e: React.FormEvent) {
     e.preventDefault();
-    if (!selectedBatch) return;
+    if (!selectedBatch || saving) return;
+    const outputKg = Number(completeForm.roastedOutputKg);
+    if (!Number.isFinite(outputKg) || outputKg <= 0) {
+      alert('Roasted output weight must be greater than zero.');
+      return;
+    }
+    if (outputKg > selectedBatch.greenInputKg) {
+      alert('Roasted output weight cannot exceed green coffee input weight.');
+      return;
+    }
+
     setSaving(true);
     try {
-      const outputKg = Number(completeForm.roastedOutputKg);
-      if (outputKg > selectedBatch.greenInputKg) {
-        alert('Roasted output weight cannot exceed green coffee input weight.');
-        setSaving(false);
-        return;
-      }
+      const res = await api.put(
+        `/roasting/batch/${selectedBatch.id}/complete`,
+        {
+          roastedOutputKg: outputKg,
+          warehouseId: completeForm.warehouseId || undefined,
+          temperature: Number(completeForm.temperature) || undefined,
+          durationMinutes: Number(completeForm.durationMinutes) || undefined,
+          notes: completeForm.notes || undefined,
+        },
+        { timeout: 45000 },
+      );
 
-      const res = await api.put(`/roasting/batch/${selectedBatch.id}/complete`, {
-        roastedOutputKg: outputKg,
-        warehouseId: completeForm.warehouseId || undefined,
-        temperature: Number(completeForm.temperature) || undefined,
-        durationMinutes: Number(completeForm.durationMinutes) || undefined,
-        notes: completeForm.notes || undefined,
-      });
-
-      alert(res.data?.message || 'Roasting batch completed successfully!');
+      const payload = res.data?.data ?? res.data;
       setOpenComplete(false);
       await loadAll();
+      alert(
+        payload?.message ||
+          res.data?.message ||
+          `Batch ${selectedBatch.batchNo} completed (${outputKg} kg roasted stock registered).`,
+      );
     } catch (err: any) {
-      alert(err?.response?.data?.message ?? 'Failed to complete roasting batch');
+      // Recover gracefully from ambiguous/timeout responses by checking authoritative backend state
+      try {
+        const check = await api.get(`/roasting/batches/${selectedBatch.id}`);
+        const latestBatch = check.data?.data ?? check.data;
+        await loadAll();
+        if (latestBatch?.status === 'COMPLETED') {
+          setOpenComplete(false);
+          alert(
+            `Batch ${latestBatch.batchNo} completed (${latestBatch.roastedOutputKg ?? outputKg} kg roasted stock registered).`,
+          );
+          return;
+        }
+      } catch {
+        // Ignore follow-up check failure and surface primary error below
+      }
+      const msg =
+        err?.response?.data?.message ||
+        (err?.code === 'ECONNABORTED'
+          ? 'Request timed out before confirmation. Batch is still in progress — please check and retry.'
+          : 'Failed to complete roasting batch');
+      alert(msg);
     } finally {
       setSaving(false);
     }
   }
 
   async function cancelJob(jobId: string, jobNo: string) {
-    if (!window.confirm(`Are you sure you want to cancel Roasting Job ${jobNo}? This will release all reserved green coffee back to available stock.`)) {
-      return;
-    }
+    const reason = window.prompt(
+      `Cancel Roasting Job ${jobNo}?\nEnter cancellation reason (reserved green coffee will be released back to Storekeeper):`,
+      'Cancelled by Head Roaster',
+    );
+    if (reason === null) return;
+    if (saving) return;
+    setSaving(true);
     try {
-      await api.post(`/roasting/${jobId}/cancel`);
+      const res = await api.post(`/roasting/${jobId}/cancel`, {
+        reason: reason.trim() || 'Cancelled by Head Roaster',
+      });
       await loadAll();
+      const released = Number(res.data?.releasedQuantityKg ?? res.data?.data?.releasedQuantityKg ?? 0);
+      alert(res.data?.message || `Roasting job ${jobNo} cancelled and ${released.toFixed(2)} kg green coffee released.`);
     } catch (err: any) {
-      alert(err?.response?.data?.message ?? 'Failed to cancel job');
+      alert(err?.response?.data?.message || 'Failed to cancel roasting job. Please try again.');
+    } finally {
+      setSaving(false);
     }
   }
 
@@ -288,6 +335,7 @@ export default function RoastingPage() {
 
   function resetCreateForm() {
     setCreateForm({
+      orderId: '',
       originId: '',
       roastLevel: 'MEDIUM',
       targetWeightKg: 100,
@@ -442,6 +490,102 @@ export default function RoastingPage() {
           </div>
         </div>
       </div>
+
+      {/* ── APPROVED ORDERS AWAITING PRODUCTION ───────────── */}
+      {orderQueue.length > 0 && (
+        <div className="card" style={{ padding: '1.1rem 1.25rem', borderLeft: '4px solid #f59e0b' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
+            <div>
+              <h3 style={{ margin: 0, fontSize: '0.98rem', fontWeight: 800, color: 'var(--text-primary)' }}>
+                📋 Approved Customer Orders Awaiting Production ({orderQueue.length})
+              </h3>
+              <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)', marginTop: 2 }}>
+                Calculated green coffee requirements using ERP roast yield standards (QC-approved main warehouse stock only)
+              </div>
+            </div>
+          </div>
+          <div style={{ overflowX: 'auto' }}>
+            <table style={{ width: '100%', borderCollapse: 'collapse' }}>
+              <thead>
+                <tr>
+                  <th style={thStyle}>Order</th>
+                  <th style={thStyle}>Customer</th>
+                  <th style={thStyle}>Specification</th>
+                  <th style={thStyle}>Planned Roasted</th>
+                  <th style={thStyle}>Req. Green (Yield %)</th>
+                  <th style={thStyle}>QC-Approved Green Stock</th>
+                  <th style={{ ...thStyle, textAlign: 'right' }}>Production Action</th>
+                </tr>
+              </thead>
+              <tbody>
+                {orderQueue.map((item: any) => (
+                  <tr key={item.lineItem.id}>
+                    <td style={{ ...tdStyle, fontWeight: 800, color: '#818cf8', fontFamily: 'monospace' }}>
+                      {item.orderNo}
+                      <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)', fontFamily: 'sans-serif' }}>{item.orderStatus}</div>
+                    </td>
+                    <td style={{ ...tdStyle, fontWeight: 600, color: 'var(--text-primary)' }}>{item.customer?.name}</td>
+                    <td style={tdStyle}>
+                      <div style={{ fontWeight: 700, color: 'var(--text-primary)' }}>{item.lineItem.coffee_origins?.name}</div>
+                      <div style={{ fontSize: '0.73rem', color: 'var(--text-muted)' }}>
+                        {item.lineItem.roastLevel} · {item.lineItem.productForm} · {item.lineItem.packing_materials?.name || 'Standard'}
+                      </div>
+                    </td>
+                    <td style={{ ...tdStyle, fontWeight: 700 }}>{item.plannedRoastedOutputKg} kg</td>
+                    <td style={{ ...tdStyle, fontWeight: 800, color: '#f59e0b' }}>
+                      {item.plannedGreenInputKg} kg
+                      <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)', fontWeight: 400 }}>{item.expectedYieldPct}% yield</div>
+                    </td>
+                    <td style={tdStyle}>
+                      <span style={{ fontWeight: 700, color: item.hasEnoughGreen ? '#10b981' : '#ef4444' }}>
+                        {item.availableGreenKg} kg
+                      </span>
+                    </td>
+                    <td style={{ ...tdStyle, textAlign: 'right' }}>
+                      {item.existingRoastingJob ? (
+                        <span style={{ padding: '4px 10px', borderRadius: 6, background: 'rgba(16,185,129,0.14)', color: '#10b981', fontSize: 11, fontWeight: 700 }}>
+                          ✓ {item.existingRoastingJob.jobNo} ({item.existingRoastingJob.status})
+                        </span>
+                      ) : item.hasEnoughGreen ? (
+                        <button
+                          onClick={() => {
+                            setCreateForm({
+                              orderId: item.orderId,
+                              originId: item.lineItem.originId,
+                              roastLevel: item.lineItem.roastLevel,
+                              targetWeightKg: item.plannedGreenInputKg,
+                              machineId: '',
+                              scheduledAt: '',
+                              notes: `Order ${item.orderNo} (${item.customer?.name}) — ${item.plannedRoastedOutputKg}kg ${item.lineItem.productForm}`,
+                            });
+                            setOpenCreate(true);
+                          }}
+                          style={{
+                            padding: '6px 14px',
+                            background: 'linear-gradient(135deg, #f59e0b, #d97706)',
+                            border: 'none',
+                            borderRadius: 6,
+                            color: '#fff',
+                            fontSize: 12,
+                            fontWeight: 700,
+                            cursor: 'pointer',
+                          }}
+                        >
+                          🔥 Create & Issue Batch
+                        </button>
+                      ) : (
+                        <span style={{ padding: '4px 10px', borderRadius: 6, background: 'rgba(239,68,68,0.12)', color: '#f87171', fontSize: 11, fontWeight: 700 }}>
+                          ⚠️ Need Green Coffee + QC
+                        </span>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
 
       {/* ── WORKFLOW NOTICE BANNER ──────────────────────── */}
       <div
@@ -1261,7 +1405,8 @@ export default function RoastingPage() {
               className="modal-input"
               type="number"
               required
-              min={1}
+              step="any"
+              min={0.01}
               value={startForm.greenInputKg}
               onChange={(e) => setStartForm((p) => ({ ...p, greenInputKg: Number(e.target.value) }))}
             />

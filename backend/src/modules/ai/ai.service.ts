@@ -3,10 +3,23 @@ import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../../prisma/prisma.service';
 import * as https from 'https';
 
-interface ChatTurn { role: string; content: string; }
+interface ChatTurn {
+  role: string;
+  content: string;
+}
+
+interface JsonPostResponse {
+  statusCode: number;
+  body: string;
+}
 
 @Injectable()
 export class AiService {
+  private readonly groqApiKey: string;
+  private readonly groqModel: string;
+  private readonly groqKeyName: string;
+  private readonly geminiApiKey: string;
+  private readonly geminiModel: string;
   private readonly cohereApiKey: string;
   private readonly cohereModel: string;
 
@@ -14,8 +27,21 @@ export class AiService {
     private readonly prisma: PrismaService,
     private readonly config: ConfigService,
   ) {
+    // Support GROQ_API_KEY (gsk_...) or GROK_API_KEY (xai-... or gsk_...) as primary provider
+    this.groqApiKey =
+      this.config.get<string>('GROQ_API_KEY', '') ||
+      this.config.get<string>('GROK_API_KEY', '');
+    this.groqModel =
+      this.config.get<string>('GROQ_MODEL', '') ||
+      this.config.get<string>('GROK_MODEL', '') ||
+      'openai/gpt-oss-20b';
+    this.groqKeyName = this.config.get<string>('GROQ_KEY_NAME', 'flavorcoffe');
+
+    this.geminiApiKey = this.config.get<string>('GEMINI_API_KEY', '');
+    this.geminiModel = this.config.get<string>('GEMINI_MODEL', 'gemini-2.5-flash');
+
     this.cohereApiKey = this.config.get<string>('COHERE_API_KEY', '');
-    this.cohereModel  = this.config.get<string>('COHERE_MODEL', 'command-r-plus');
+    this.cohereModel = this.config.get<string>('COHERE_MODEL', 'command-r-plus');
   }
 
   /* ─── Insights ─────────────────────────────────────────────── */
@@ -24,36 +50,81 @@ export class AiService {
     const { kpis } = ctx;
     return {
       insights: [
-        { title: 'Revenue This Month', value: `ETB ${(kpis.monthlyRevenue ?? 0).toLocaleString()}`, trend: kpis.monthlyRevenue > 500000 ? 'up' : 'neutral', icon: '💰' },
-        { title: 'Active Orders',      value: String(kpis.activeOrders),                             trend: kpis.activeOrders > 10 ? 'up' : 'neutral',     icon: '📋' },
-        { title: 'Total Stock',        value: `${(kpis.totalStockKg ?? 0).toFixed(0)} kg`,           trend: kpis.totalStockKg > 5000 ? 'up' : 'down',       icon: '📦' },
-        { title: 'Pending Approvals',  value: String(kpis.pendingApprovals),                         trend: kpis.pendingApprovals > 0 ? 'warning' : 'up',   icon: '✅' },
+        {
+          title: 'Revenue This Month',
+          value: `ETB ${(kpis.monthlyRevenue ?? 0).toLocaleString()}`,
+          trend: kpis.monthlyRevenue > 500000 ? 'up' : 'neutral',
+          icon: '💰',
+        },
+        {
+          title: 'Active Orders',
+          value: String(kpis.activeOrders),
+          trend: kpis.activeOrders > 10 ? 'up' : 'neutral',
+          icon: '📋',
+        },
+        {
+          title: 'Total Stock',
+          value: `${(kpis.totalStockKg ?? 0).toFixed(0)} kg`,
+          trend: kpis.totalStockKg > 5000 ? 'up' : 'down',
+          icon: '📦',
+        },
+        {
+          title: 'Pending Approvals',
+          value: String(kpis.pendingApprovals),
+          trend: kpis.pendingApprovals > 0 ? 'warning' : 'up',
+          icon: '✅',
+        },
       ],
       summary: kpis,
     };
   }
 
-  /* ─── Main chat with history ───────────────────────────────── */
-  async chat(message: string, _userId: string, history: ChatTurn[]): Promise<{ reply: string; sources: string[] }> {
+  /* ─── Main chat with priority chain: Groq/Grok -> Gemini -> Cohere -> Local ── */
+  async chat(
+    message: string,
+    _userId: string,
+    history: ChatTurn[],
+  ): Promise<{ reply: string; sources: string[] }> {
     const context = await this.buildContext();
+    const systemPrompt = this.buildSystemPrompt(context);
 
-    // Try Cohere with full conversation history
-    if (this.cohereApiKey && this.cohereApiKey.length > 10) {
-      try {
-        const cohereReply = await this.callCohere(message, context, history);
-        if (cohereReply) return { reply: cohereReply, sources: ['Cohere AI', 'Coffee ERP Live Data'] };
-      } catch { /* fall through */ }
+    // 1. Primary (default): Groq / xAI Grok API
+    if (this.groqApiKey && this.groqApiKey.trim().length > 10) {
+      const groqReply = await this.callGroqOrGrok(message, systemPrompt, history);
+      if (groqReply) {
+        const providerLabel = this.groqApiKey.trim().startsWith('xai-')
+          ? 'xAI Grok AI'
+          : `Groq AI (${this.groqKeyName || 'flavorcoffe'})`;
+        return { reply: groqReply, sources: [providerLabel, 'Coffee ERP Live Data'] };
+      }
     }
 
-    // Smart conversational fallback
-    return { reply: this.buildConversationalReply(message.toLowerCase(), context, history), sources: ['Coffee ERP Live Data'] };
+    // 2. Secondary fallback: Google Gemini API
+    if (this.geminiApiKey && this.geminiApiKey.trim().length > 10) {
+      const geminiReply = await this.callGemini(message, systemPrompt, history);
+      if (geminiReply) {
+        return { reply: geminiReply, sources: ['Google Gemini AI', 'Coffee ERP Live Data'] };
+      }
+    }
+
+    // 3. Legacy optional fallback: Cohere API
+    if (this.cohereApiKey && this.cohereApiKey.trim().length > 10) {
+      const cohereReply = await this.callCohere(message, systemPrompt, history);
+      if (cohereReply) {
+        return { reply: cohereReply, sources: ['Cohere AI', 'Coffee ERP Live Data'] };
+      }
+    }
+
+    // 4. Smart offline conversational fallback
+    return {
+      reply: this.buildConversationalReply(message.toLowerCase(), context, history),
+      sources: ['Coffee ERP Live Data'],
+    };
   }
 
-  /* ─── Cohere with chat history ─────────────────────────────── */
-  private async callCohere(message: string, context: any, history: ChatTurn[]): Promise<string | null> {
+  private buildSystemPrompt(context: { kpis: any }): string {
     const { kpis } = context;
-
-    const systemPrompt = `You are Brew — the friendly, conversational AI assistant for Design Flavor Coffee ERP in Ethiopia.
+    return `You are Brew — the friendly, conversational AI assistant for Design Flavor Coffee ERP in Ethiopia.
 
 LIVE BUSINESS DATA:
 - Monthly Revenue: ETB ${(kpis.monthlyRevenue ?? 0).toLocaleString()}
@@ -70,21 +141,118 @@ PERSONALITY & STYLE:
 - Use emojis sparingly (1-2 per reply max)
 - Keep replies to 2-4 sentences unless the user asks for details
 - Reference live data naturally in conversation
-- If the user seems confused, offer specific options to choose from
 - Never dump a list of bullet points unless explicitly asked
-- Always end with a natural follow-up question related to what they just asked
+- Always end with a natural follow-up question related to what they just asked`;
+  }
 
-EXAMPLES of good replies:
-User: "how are orders?"
-AI: "We have ${kpis.activeOrders} active orders right now — ${kpis.weeklyOrders} new ones came in this week. Would you like to know which ones are urgent or see the revenue breakdown?"
+  /* ─── 1. Groq / xAI Grok Chat Completions ──────────────────── */
+  private async callGroqOrGrok(
+    message: string,
+    systemPrompt: string,
+    history: ChatTurn[],
+  ): Promise<string | null> {
+    const key = this.groqApiKey.trim();
+    const isXai = key.startsWith('xai-');
+    const hostname = isXai ? 'api.x.ai' : 'api.groq.com';
+    const path = isXai ? '/v1/chat/completions' : '/openai/v1/chat/completions';
 
-User: "stock status"
-AI: "We're sitting at ${(kpis.totalStockKg ?? 0).toFixed(0)} kg total inventory. ${kpis.totalStockKg < 3000 ? "That's on the lower side — worth checking which lots are running low." : "Levels look healthy!"} Want me to break it down by origin or lot type?"`;
+    const messages = [
+      { role: 'system', content: systemPrompt },
+      ...history.slice(-8).map((h) => ({
+        role: h.role === 'assistant' ? 'assistant' : 'user',
+        content: String(h.content || '').slice(0, 600),
+      })),
+      { role: 'user', content: message },
+    ];
 
-    // Build Cohere chat history format
-    const chatHistory = history.slice(-8).map(h => ({
+    const candidateModels = isXai
+      ? [this.groqModel === 'openai/gpt-oss-20b' ? 'grok-3-mini' : this.groqModel]
+      : Array.from(new Set([this.groqModel, 'openai/gpt-oss-20b', 'qwen/qwen3.8-27b']));
+
+    for (const model of candidateModels) {
+      const payload = JSON.stringify({
+        model,
+        messages,
+        temperature: 0.5,
+        max_tokens: 700,
+      });
+
+      const res = await this.postJsonHttps(hostname, path, payload, {
+        Authorization: `Bearer ${key}`,
+      });
+      if (!res || res.statusCode !== 200) continue;
+
+      try {
+        const parsed = JSON.parse(res.body);
+        const text = parsed?.choices?.[0]?.message?.content;
+        if (typeof text === 'string' && text.trim().length > 5) {
+          return text.trim();
+        }
+      } catch {
+        continue;
+      }
+    }
+    return null;
+  }
+
+  /* ─── 2. Google Gemini API Fallback ────────────────────────── */
+  private async callGemini(
+    message: string,
+    systemPrompt: string,
+    history: ChatTurn[],
+  ): Promise<string | null> {
+    const key = this.geminiApiKey.trim();
+    const candidateModels = Array.from(
+      new Set([this.geminiModel, 'gemini-2.5-flash', 'gemini-2.0-flash']),
+    );
+
+    const contents = [
+      ...history.slice(-8).map((h) => ({
+        role: h.role === 'assistant' ? 'model' : 'user',
+        parts: [{ text: String(h.content || '').slice(0, 600) }],
+      })),
+      { role: 'user', parts: [{ text: message }] },
+    ];
+
+    const payload = JSON.stringify({
+      systemInstruction: { parts: [{ text: systemPrompt }] },
+      contents,
+      generationConfig: {
+        temperature: 0.5,
+        maxOutputTokens: 500,
+      },
+    });
+
+    for (const model of candidateModels) {
+      const path = `/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(key)}`;
+      const res = await this.postJsonHttps('generativelanguage.googleapis.com', path, payload);
+      if (!res || res.statusCode !== 200) continue;
+
+      try {
+        const parsed = JSON.parse(res.body);
+        const parts = parsed?.candidates?.[0]?.content?.parts;
+        const text = Array.isArray(parts)
+          ? parts.map((p: { text?: string }) => p?.text ?? '').join('').trim()
+          : '';
+        if (text.length > 5) {
+          return text;
+        }
+      } catch {
+        continue;
+      }
+    }
+    return null;
+  }
+
+  /* ─── 3. Cohere Fallback ───────────────────────────────────── */
+  private async callCohere(
+    message: string,
+    systemPrompt: string,
+    history: ChatTurn[],
+  ): Promise<string | null> {
+    const chatHistory = history.slice(-8).map((h) => ({
       role: h.role === 'assistant' ? 'CHATBOT' : 'USER',
-      message: h.content.slice(0, 500), // trim long messages
+      message: String(h.content || '').slice(0, 500),
     }));
 
     const payload = JSON.stringify({
@@ -97,31 +265,55 @@ AI: "We're sitting at ${(kpis.totalStockKg ?? 0).toFixed(0)} kg total inventory.
       connectors: [],
     });
 
+    const res = await this.postJsonHttps('api.cohere.ai', '/v1/chat', payload, {
+      Authorization: `Bearer ${this.cohereApiKey.trim()}`,
+    });
+    if (!res || res.statusCode !== 200) return null;
+
+    try {
+      const parsed = JSON.parse(res.body);
+      const text = parsed?.text ?? parsed?.message?.content?.[0]?.text ?? null;
+      return typeof text === 'string' && text.trim().length > 10 ? text.trim() : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /* ─── Shared HTTPS JSON Transport ──────────────────────────── */
+  protected postJsonHttps(
+    hostname: string,
+    path: string,
+    payload: string,
+    extraHeaders: Record<string, string> = {},
+  ): Promise<JsonPostResponse | null> {
     return new Promise((resolve) => {
-      const req = https.request({
-        hostname: 'api.cohere.ai',
-        path: '/v1/chat',
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${this.cohereApiKey}`,
-          'Content-Type': 'application/json',
-          'Content-Length': Buffer.byteLength(payload),
+      const req = https.request(
+        {
+          hostname,
+          path,
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Content-Length': Buffer.byteLength(payload),
+            ...extraHeaders,
+          },
+          timeout: 15000,
         },
-        timeout: 15000,
-      }, (res: any) => {
-        let data = '';
-        res.on('data', (d: any) => data += d);
-        res.on('end', () => {
-          try {
-            if (res.statusCode !== 200) { resolve(null); return; }
-            const j = JSON.parse(data);
-            const text = j?.text ?? j?.message?.content?.[0]?.text ?? null;
-            resolve(text && text.length > 10 ? text : null);
-          } catch { resolve(null); }
-        });
-      });
+        (res) => {
+          let data = '';
+          res.on('data', (chunk) => {
+            data += chunk;
+          });
+          res.on('end', () => {
+            resolve({ statusCode: res.statusCode ?? 0, body: data });
+          });
+        },
+      );
       req.on('error', () => resolve(null));
-      req.on('timeout', () => { req.destroy(); resolve(null); });
+      req.on('timeout', () => {
+        req.destroy();
+        resolve(null);
+      });
       req.write(payload);
       req.end();
     });
@@ -130,16 +322,21 @@ AI: "We're sitting at ${(kpis.totalStockKg ?? 0).toFixed(0)} kg total inventory.
   /* ─── Conversational smart fallback ───────────────────────── */
   private buildConversationalReply(msg: string, ctx: any, history: ChatTurn[]): string {
     const { kpis, inventory, recentOrders } = ctx;
-    const lastUserMsg = history.filter(h => h.role === 'user').slice(-2).map(h => h.content.toLowerCase()).join(' ');
+    const lastUserMsg = history
+      .filter((h) => h.role === 'user')
+      .slice(-2)
+      .map((h) => h.content.toLowerCase())
+      .join(' ');
     const isFollowUp = history.length > 2;
 
-    // Detect follow-up context from history
     const prevTopic = this.detectTopic(lastUserMsg);
-    const curTopic  = this.detectTopic(msg);
-    const topic     = curTopic !== 'unknown' ? curTopic : prevTopic;
+    const curTopic = this.detectTopic(msg);
+    const topic = curTopic !== 'unknown' ? curTopic : prevTopic;
 
-    // Yes/no handling for follow-up questions
-    if (isFollowUp && (msg.includes('yes') || msg === 'y' || msg.includes('sure') || msg.includes('please') || msg.includes('ok'))) {
+    if (
+      isFollowUp &&
+      (msg.includes('yes') || msg === 'y' || msg.includes('sure') || msg.includes('please') || msg.includes('ok'))
+    ) {
       return this.expandTopic(prevTopic, kpis, inventory, recentOrders);
     }
     if (isFollowUp && (msg.includes('no') || msg === 'n' || msg.includes('not now') || msg.includes('never mind'))) {
@@ -150,13 +347,17 @@ AI: "We're sitting at ${(kpis.totalStockKg ?? 0).toFixed(0)} kg total inventory.
       case 'greeting':
         return `Hey there! 👋 I'm Brew, your ERP assistant. Right now we have **${kpis.activeOrders} active orders** and **${(kpis.totalStockKg ?? 0).toFixed(0)} kg** in stock. What would you like to look into today — operations, finance, or something specific?`;
 
-      case 'inventory':
+      case 'inventory': {
         const topLot = inventory[0];
-        return `We currently have **${(kpis.totalStockKg ?? 0).toFixed(0)} kg** total inventory. ${topLot ? `The largest lot is **${topLot.origin?.name ?? 'Unknown'}** at ${topLot.availableWeightKg.toFixed(0)} kg.` : ''} ${kpis.totalStockKg < 3000 ? `Stock is running a bit low — might be worth placing a procurement order soon.` : `Levels look healthy.`} Want me to break it down by origin or check specific lots?`;
+        const originName = topLot?.coffee_origins?.name ?? topLot?.origin?.name ?? 'Unknown';
+        return `We currently have **${(kpis.totalStockKg ?? 0).toFixed(0)} kg** total inventory. ${topLot ? `The largest lot is **${originName}** at ${topLot.availableWeightKg.toFixed(0)} kg.` : ''} ${kpis.totalStockKg < 3000 ? `Stock is running a bit low — might be worth placing a procurement order soon.` : `Levels look healthy.`} Want me to break it down by origin or check specific lots?`;
+      }
 
-      case 'orders':
+      case 'orders': {
         const recent = recentOrders[0];
-        return `We have **${kpis.activeOrders} active orders** in the pipeline right now, with **${kpis.weeklyOrders}** new ones this week. ${recent ? `The most recent is from **${recent.customer?.name ?? 'a customer'}** (${recent.status}).` : ''} Would you like to see which orders are urgent or check revenue from these?`;
+        const custName = recent?.customers?.name ?? recent?.customer?.name ?? 'a customer';
+        return `We have **${kpis.activeOrders} active orders** in the pipeline right now, with **${kpis.weeklyOrders}** new ones this week. ${recent ? `The most recent is from **${custName}** (${recent.status}).` : ''} Would you like to see which orders are urgent or check revenue from these?`;
+      }
 
       case 'finance':
         return `This month we've brought in **ETB ${(kpis.monthlyRevenue ?? 0).toLocaleString()}** in revenue. ${kpis.overduePayments > 0 ? `We have **${kpis.overduePayments}** overdue invoices that need following up.` : `All invoices are current — no overdue payments. ✅`} Want me to pull up the AR aging breakdown or expense summary?`;
@@ -171,7 +372,7 @@ AI: "We're sitting at ${(kpis.totalStockKg ?? 0).toFixed(0)} kg total inventory.
         return `${kpis.pendingApprovals > 0 ? `There are **${kpis.pendingApprovals}** items waiting for your approval right now — these could be expenses, leave requests, or procurement orders.` : `Your approvals queue is clear — nothing pending! ✅`} Would you like to go through the pending approvals or check a specific category?`;
 
       case 'quality':
-        return `Quality control runs at two stages — **green coffee inspection** (defects, moisture, grading) and **cupping sessions** (SCA scoring). ${kpis.activeOrders > 0 ? `With ${kpis.activeOrders} active orders, maintaining quality standards is key right now.` : ``} Would you like to log a new inspection, review recent cupping scores, or check rejected lots?`;
+        return `Quality control runs at two stages — **green coffee inspection** (defects, moisture, grading) and **cupping sessions** (SCA scoring). ${kpis.activeOrders > 0 ? `With ${kpis.activeOrders} active orders, maintaining quality standards is key right now.` : ''} Would you like to log a new inspection, review recent cupping scores, or check rejected lots?`;
 
       case 'yield':
         return `Yield loss happens across three production stages — processing (target ≥85%), roasting (expect 15–20% loss), and packaging (target ≥97%). These feed directly into your profitability. Want me to show you which stage is performing below target, or pull up the monthly trend?`;
@@ -192,16 +393,23 @@ AI: "We're sitting at ${(kpis.totalStockKg ?? 0).toFixed(0)} kg total inventory.
 
   private expandTopic(topic: string, kpis: any, inventory: any[], recentOrders: any[]): string {
     switch (topic) {
-      case 'inventory':
-        const topLots = inventory.slice(0, 4).map((l: any) =>
-          `${l.origin?.name ?? 'Unknown'}: ${l.availableWeightKg.toFixed(0)} kg (${l.type})`
-        ).join(', ');
+      case 'inventory': {
+        const topLots = inventory
+          .slice(0, 4)
+          .map(
+            (l: any) =>
+              `${l.coffee_origins?.name ?? l.origin?.name ?? 'Unknown'}: ${l.availableWeightKg.toFixed(0)} kg (${l.type})`,
+          )
+          .join(', ');
         return `Here's the breakdown: **${topLots || 'No active lots found'}**. Total: ${(kpis.totalStockKg ?? 0).toFixed(0)} kg. Want to place a procurement order or check quality status for any of these?`;
-      case 'orders':
-        const orderList = recentOrders.slice(0, 4).map((o: any) =>
-          `**${o.orderNo}** — ${o.customer?.name ?? 'Customer'} (${o.status})`
-        ).join(', ');
+      }
+      case 'orders': {
+        const orderList = recentOrders
+          .slice(0, 4)
+          .map((o: any) => `**${o.orderNo}** — ${o.customers?.name ?? o.customer?.name ?? 'Customer'} (${o.status})`)
+          .join(', ');
         return `Recent orders: ${orderList || 'None yet'}. Would you like to confirm any pending orders or check delivery status?`;
+      }
       case 'finance':
         return `Overdue receivables: **${kpis.overduePayments}** customers. I'd recommend checking the AR Aging report in the Payments module to prioritize follow-ups. Want me to summarize the expense breakdown instead?`;
       case 'approvals':
@@ -234,27 +442,57 @@ AI: "We're sitting at ${(kpis.totalStockKg ?? 0).toFixed(0)} kg total inventory.
     const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
     const weekAgo = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
 
-    const [revenue, activeOrders, totalStock, employees, pendingApprovals,
-           overduePayments, machinesInMaintenance, weeklyOrders, recentOrders, inventory] =
-      await Promise.all([
-        this.prisma.customerReceivable.aggregate({ _sum: { totalAmount: true }, where: { createdAt: { gte: startOfMonth } } }),
-        this.prisma.order.count({ where: { status: { in: ['CONFIRMED','IN_PRODUCTION','PACKED','OUT_FOR_DELIVERY'] } } }),
-        this.prisma.inventoryLot.aggregate({ _sum: { availableWeightKg: true }, where: { isActive: true } }),
-        this.prisma.user.count({ where: { status: 'ACTIVE' } }),
-        this.prisma.approval.count({ where: { status: 'PENDING' } }),
-        this.prisma.customerReceivable.count({ where: { status: 'OVERDUE' } }),
-        this.prisma.machine.count({ where: { status: 'MAINTENANCE' } }),
-        this.prisma.order.count({ where: { createdAt: { gte: weekAgo } } }),
-        this.prisma.order.findMany({ take: 5, orderBy: { createdAt: 'desc' }, include: { customers: { select: { name: true } } } }),
-        this.prisma.inventoryLot.findMany({ where: { isActive: true }, include: { coffee_origins: true }, take: 10, orderBy: { availableWeightKg: 'desc' } }),
-      ]);
+    const [
+      revenue,
+      activeOrders,
+      totalStock,
+      employees,
+      pendingApprovals,
+      overduePayments,
+      machinesInMaintenance,
+      weeklyOrders,
+      recentOrders,
+      inventory,
+    ] = await Promise.all([
+      this.prisma.customerReceivable.aggregate({
+        _sum: { totalAmount: true },
+        where: { createdAt: { gte: startOfMonth } },
+      }),
+      this.prisma.order.count({
+        where: { status: { in: ['CONFIRMED', 'IN_PRODUCTION', 'PACKED', 'OUT_FOR_DELIVERY'] } },
+      }),
+      this.prisma.inventoryLot.aggregate({
+        _sum: { availableWeightKg: true },
+        where: { isActive: true },
+      }),
+      this.prisma.user.count({ where: { status: 'ACTIVE' } }),
+      this.prisma.approval.count({ where: { status: 'PENDING' } }),
+      this.prisma.customerReceivable.count({ where: { status: 'OVERDUE' } }),
+      this.prisma.machine.count({ where: { status: 'MAINTENANCE' } }),
+      this.prisma.order.count({ where: { createdAt: { gte: weekAgo } } }),
+      this.prisma.order.findMany({
+        take: 5,
+        orderBy: { createdAt: 'desc' },
+        include: { customers: { select: { name: true } } },
+      }),
+      this.prisma.inventoryLot.findMany({
+        where: { isActive: true },
+        include: { coffee_origins: true },
+        take: 10,
+        orderBy: { availableWeightKg: 'desc' },
+      }),
+    ]);
 
     return {
       kpis: {
         monthlyRevenue: revenue._sum.totalAmount ?? 0,
-        activeOrders, totalStockKg: totalStock._sum.availableWeightKg ?? 0,
-        activeEmployees: employees, pendingApprovals, overduePayments,
-        machinesInMaintenance, weeklyOrders,
+        activeOrders,
+        totalStockKg: totalStock._sum.availableWeightKg ?? 0,
+        activeEmployees: employees,
+        pendingApprovals,
+        overduePayments,
+        machinesInMaintenance,
+        weeklyOrders,
       },
       recentOrders,
       inventory,

@@ -3,7 +3,23 @@ import axios from 'axios'
 const api = axios.create({
   baseURL: '/api/v1',
   withCredentials: true,
+  // 20-second timeout — prevents indefinite hanging requests
+  timeout: 20000,
 })
+
+// ── In-flight request deduplication ──────────────────────────────────────────
+// Prevents duplicate simultaneous GET calls to the same URL (common with
+// React StrictMode double-invoke and multiple components loading shared data).
+const _inFlight = new Map<string, Promise<any>>()
+
+const _originalGet = api.get.bind(api)
+api.get = (url: string, config?: any) => {
+  const key = url + JSON.stringify(config?.params ?? '')
+  if (_inFlight.has(key)) return _inFlight.get(key)!
+  const req = _originalGet(url, config).finally(() => _inFlight.delete(key))
+  _inFlight.set(key, req)
+  return req
+}
 
 // Attach token to every request
 api.interceptors.request.use((config) => {

@@ -407,7 +407,7 @@ export class WorkflowService {
     try {
       await this.prisma.auditLog.create({
         data: {
-          userId: 'system',
+          userId: data?.userId ?? null,
           action: 'EXPORT',
           entityType: 'workflow',
           entityId: workflowId,

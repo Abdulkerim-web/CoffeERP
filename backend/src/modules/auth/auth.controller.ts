@@ -8,6 +8,8 @@ import { LoginDto } from './dto/login.dto';
 import { ChangePasswordDto } from './dto/change-password.dto';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
+import { SkipCustomerBlock } from '../../common/decorators/skip-customer-block.decorator';
+import { ThrottlerGuard } from '@nestjs/throttler';
 
 @ApiTags('Authentication')
 @Controller({ path: 'auth', version: '1' })
@@ -16,10 +18,13 @@ export class AuthController {
 
   @Post('login')
   @HttpCode(HttpStatus.OK)
+  @SkipCustomerBlock()
+  @UseGuards(ThrottlerGuard)
   @ApiOperation({ summary: 'Login with email and password' })
   @ApiResponse({ status: 200, description: 'Login successful' })
   @ApiResponse({ status: 401, description: 'Invalid credentials' })
   @ApiResponse({ status: 403, description: 'Account locked or inactive' })
+  @ApiResponse({ status: 429, description: 'Too many login attempts' })
   async login(
     @Body() dto: LoginDto,
     @Req() req: Request,
@@ -48,6 +53,7 @@ export class AuthController {
 
   @Post('logout')
   @UseGuards(JwtAuthGuard)
+  @SkipCustomerBlock()
   @ApiBearerAuth('JWT-auth')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Logout and revoke session' })
@@ -66,6 +72,7 @@ export class AuthController {
 
   @Post('refresh')
   @HttpCode(HttpStatus.OK)
+  @SkipCustomerBlock()
   @ApiOperation({ summary: 'Refresh access token using refresh token cookie' })
   async refresh(@Req() req: Request) {
     const refreshToken = req.cookies?.refreshToken as string | undefined;
@@ -78,6 +85,7 @@ export class AuthController {
 
   @Get('me')
   @UseGuards(JwtAuthGuard)
+  @SkipCustomerBlock()
   @ApiBearerAuth('JWT-auth')
   @ApiOperation({ summary: 'Get current logged-in user profile' })
   async getMe(@CurrentUser('id') userId: string) {

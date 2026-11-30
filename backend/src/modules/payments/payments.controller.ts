@@ -1,6 +1,6 @@
 import { Controller, Get, Post, Body, Param, Query, UseGuards, HttpCode, HttpStatus } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
-import { UserRole, PaymentStatus } from '@prisma/client';
+import { UserRole, PaymentStatus, SupplierPaymentStatus } from '@prisma/client';
 import { PaymentsService } from './payments.service';
 import { PaginationDto } from '../../common/dto/pagination.dto';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
@@ -44,14 +44,6 @@ export class PaymentsController {
   async aging() {
     const data = await this.paymentsService.getAgingReport();
     return { success: true, data, message: 'AR Aging report generated' };
-  }
-
-  @Get(':id')
-  @Roles(UserRole.GENERAL_MANAGER, UserRole.OPERATIONS_MANAGER, UserRole.ACCOUNTANT, UserRole.SALES_REP)
-  @ApiOperation({ summary: 'Get customer receivable invoice details' })
-  async findOne(@Param('id') id: string) {
-    const data = await this.paymentsService.findOne(id);
-    return { success: true, data, message: 'Invoice retrieved' };
   }
 
   @Post(':receivableId/record')
@@ -112,10 +104,10 @@ export class PaymentsController {
   @Post('payables/:payableId/record')
   @Roles(UserRole.GENERAL_MANAGER, UserRole.ACCOUNTANT)
   @HttpCode(HttpStatus.CREATED)
-  @ApiOperation({ summary: 'Record supplier payment (debits company bank account and enforces balance)' })
+  @ApiOperation({ summary: 'Record supplier payment (debits company bank account and notifies supplier)' })
   async recordSupplierPayment(
     @Param('payableId') payableId: string,
-    @Body() body: { amount: number; method: string; reference?: string; bankAccountId?: string; notes?: string },
+    @Body() body: { amount: number; method: string; reference?: string; bankAccountId?: string; notes?: string; paymentDate?: string },
     @CurrentUser('id') userId: string,
   ) {
     const data = await this.paymentsService.recordSupplierPayment(
@@ -126,7 +118,37 @@ export class PaymentsController {
       body.bankAccountId,
       userId,
       body.notes,
+      body.paymentDate,
     );
     return { success: true, data, message: 'Supplier payment executed and debited from bank account' };
+  }
+
+  @Get('supplier-payments')
+  @Roles(UserRole.GENERAL_MANAGER, UserRole.OPERATIONS_MANAGER, UserRole.ACCOUNTANT)
+  @ApiOperation({ summary: 'List individual supplier payment transactions with confirmation & notification status' })
+  async getSupplierPayments(
+    @Query('page') page?: number,
+    @Query('limit') limit?: number,
+    @Query('supplierId') supplierId?: string,
+    @Query('status') status?: SupplierPaymentStatus,
+  ) {
+    return this.paymentsService.getSupplierPayments({ page, limit, supplierId, status });
+  }
+
+  @Post('supplier-payments/:id/resend-notification')
+  @Roles(UserRole.GENERAL_MANAGER, UserRole.ACCOUNTANT)
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Resend supplier payment notification without duplicating financial transactions' })
+  async resendSupplierPaymentNotification(@Param('id') id: string) {
+    const data = await this.paymentsService.dispatchSupplierPaymentNotification(id);
+    return { success: true, data, message: 'Supplier payment notification dispatch attempted' };
+  }
+
+  @Get(':id')
+  @Roles(UserRole.GENERAL_MANAGER, UserRole.OPERATIONS_MANAGER, UserRole.ACCOUNTANT, UserRole.SALES_REP)
+  @ApiOperation({ summary: 'Get customer receivable invoice details' })
+  async findOne(@Param('id') id: string) {
+    const data = await this.paymentsService.findOne(id);
+    return { success: true, data, message: 'Invoice retrieved' };
   }
 }

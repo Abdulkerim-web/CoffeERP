@@ -57,6 +57,10 @@ mobile/ios/Pods/
 mobile/.expo/
 mobile/.expo-shared/
 
+# Uploads (keep folder structure, ignore user-uploaded runtime media)
+backend/uploads/*
+!backend/uploads/.gitkeep
+
 # Misc
 .cache/
 *.tsbuildinfo

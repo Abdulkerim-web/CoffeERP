@@ -1,14 +1,21 @@
-import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
+import { Injectable, NotFoundException, BadRequestException, Optional } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { PaginationDto, paginate } from '../../common/dto/pagination.dto';
 import { CreatePackagingJobDto } from './dto/create-packaging-job.dto';
 import { CompletePackagingJobDto } from './dto/complete-packaging-job.dto';
 import { ReplenishMaterialDto } from './dto/replenish-material.dto';
 import { RoastLevel } from '@prisma/client';
+import { FulfillmentService } from '../fulfillment/fulfillment.service';
+import { NotificationsService } from '../notifications/notifications.service';
+import { NOTIFICATION_THRESHOLDS } from '../notifications/notification-thresholds.config';
 
 @Injectable()
 export class PackagingService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() private readonly fulfillmentService?: FulfillmentService,
+    @Optional() private readonly notificationsService?: NotificationsService,
+  ) {}
 
   // ═══════════════════════════════════════════════════════════
   //  METRICS & SUMMARY STATS
@@ -160,6 +167,7 @@ export class PackagingService {
       type: targetType,
       isActive: true,
       availableWeightKg: { gt: 0 },
+      ...(targetType === 'ROASTED' ? { custodyStatus: 'ACCEPTED_BY_STOREKEEPER' } : {}),
     };
 
     if (originId) where.originId = originId;
@@ -211,6 +219,16 @@ export class PackagingService {
           coffee_origins: true,
           package_sizes: true,
           packing_materials: true,
+          orders: {
+            select: {
+              id: true,
+              orderNo: true,
+              isUrgent: true,
+              priority: true,
+              status: true,
+              customers: { select: { name: true } },
+            },
+          },
           users: { select: { id: true, name: true, email: true } },
           output_lot: {
             select: { id: true, lotNo: true, totalWeightKg: true, availableWeightKg: true, warehouses: { select: { name: true } } },
@@ -227,6 +245,12 @@ export class PackagingService {
       }),
       this.prisma.packingJob.count({ where }),
     ]);
+
+    data.sort((a: any, b: any) => {
+      const urgDiff = (b.orders?.isUrgent ? 1 : 0) - (a.orders?.isUrgent ? 1 : 0);
+      if (urgDiff !== 0) return urgDiff;
+      return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+    });
 
     return paginate(data, total, page, limit);
   }
@@ -521,6 +545,24 @@ export class PackagingService {
         );
       }
 
+      // Custody Guard: ROASTED coffee must be accepted by Storekeeper before packaging
+      if (lot.type === 'ROASTED' && (lot as any).custodyStatus && (lot as any).custodyStatus !== 'ACCEPTED_BY_STOREKEEPER') {
+        throw new BadRequestException(
+          `Lot ${lot.lotNo} is in custody status "${(lot as any).custodyStatus}" and cannot be packaged until Storekeeper accepts receipt.`,
+        );
+      }
+
+      // Reserve Protection Guard: protect reserveAllocatedKg from being consumed by regular packaging
+      const protectedReserveKg = Number((lot as any).reserveAllocatedKg || 0);
+      if ((lot as any).isReserveStock && protectedReserveKg > 0) {
+        const customerEligibleKg = Math.max(0, Number((lot.availableWeightKg - protectedReserveKg).toFixed(2)));
+        if (allocQty > customerEligibleKg + 0.05) {
+          throw new BadRequestException(
+            `Cannot allocate ${allocQty} kg from lot ${lot.lotNo}: ${protectedReserveKg} kg is protected reserve stock (only ${customerEligibleKg} kg is available for regular packaging).`,
+          );
+        }
+      }
+
       // Check isActive
       if (!lot.isActive) {
         throw new BadRequestException(`Lot ${lot.lotNo} is inactive and cannot be allocated for packaging.`);
@@ -687,7 +729,7 @@ export class PackagingService {
    * 7. Record inventory ledger entries ('OUT' for bulk coffee, 'IN' for finished goods).
    * 8. Link outputLot to job and mark status COMPLETED.
    */
-  async complete(id: string, dto: CompletePackagingJobDto) {
+  async complete(id: string, dto: CompletePackagingJobDto, userId?: string) {
     const job = await this.prisma.packingJob.findUnique({
       where: { id },
       include: {
@@ -810,6 +852,39 @@ export class PackagingService {
             quantityUsed: totalMaterialsUsed,
           },
         });
+
+        const linkedGeneralMaterial = await tx.generalMaterial.findFirst({
+          where: { packingMaterialId: job.materialId, isActive: true },
+        });
+        if (linkedGeneralMaterial && totalMaterialsUsed > 0) {
+          const availableQty = Number(linkedGeneralMaterial.quantityAvailable);
+          const deductQty = Math.min(availableQty, totalMaterialsUsed);
+          if (deductQty > 0) {
+            const updatedGm = await tx.generalMaterial.update({
+              where: { id: linkedGeneralMaterial.id },
+              data: {
+                quantityAvailable: { decrement: deductQty },
+                quantityConsumed: { increment: deductQty },
+              },
+            });
+            const recorderId = userId || (await tx.user.findFirst({ select: { id: true } }))?.id;
+            if (recorderId) {
+              await tx.materialStockMovement.create({
+                data: {
+                  movementNo: `MOV-PKG-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+                  materialId: linkedGeneralMaterial.id,
+                  type: 'PACKAGING_CONSUMPTION',
+                  quantity: -deductQty,
+                  balanceAfter: Number(updatedGm.quantityAvailable),
+                  reference: job.jobNo,
+                  packingJobId: job.id,
+                  notes: `Packaging job ${job.jobNo} consumed ${totalMaterialsUsed} (${actualQty} good + ${damagedPackages} damaged)`,
+                  recordedById: recorderId,
+                },
+              });
+            }
+          }
+        }
       }
 
       // 3. Deduct bulk coffee inventory using FIFO from assigned source lots
@@ -822,12 +897,17 @@ export class PackagingService {
       const deductionDetails: { lotNo: string; lotId: string; quantityKg: number; origin: string }[] = [];
 
       for (const jobLot of jobLots) {
-        if (remainingToDeduct <= 0) break;
+        if (remainingToDeduct <= 0.005) break;
 
         const lot = jobLot.inventory_lots;
-        const deductQty = Math.min(remainingToDeduct, jobLot.allocatedKg, lot.reservedWeightKg);
+        const safeTotal = Math.max(0, Number(lot.totalWeightKg || 0));
+        const safeReserved = Math.max(0, Number(lot.reservedWeightKg || 0));
+        const rawDeduct = Math.min(remainingToDeduct, jobLot.allocatedKg, safeReserved, safeTotal);
+        const deductQty = Math.min(rawDeduct, safeTotal, safeReserved);
 
         if (deductQty > 0) {
+          const newTotal = Math.max(0, Math.round((safeTotal - deductQty) * 100) / 100);
+          const newReserved = Math.max(0, Math.round((safeReserved - deductQty) * 100) / 100);
           // Atomic consumption: guard both total and reserved balances
           const updateResult = await tx.inventoryLot.updateMany({
             where: {
@@ -836,8 +916,8 @@ export class PackagingService {
               reservedWeightKg: { gte: deductQty },
             },
             data: {
-              totalWeightKg: { decrement: deductQty },
-              reservedWeightKg: { decrement: deductQty },
+              totalWeightKg: newTotal,
+              reservedWeightKg: newReserved,
             },
           });
 
@@ -943,6 +1023,72 @@ export class PackagingService {
         data: { outputLotId: finishedGoodsLot.id },
       });
 
+      let linkedOrderNo: string | null = null;
+      let linkedOrderCustomerId: string | null = null;
+      let nextLinkedOrderStatus: string | null = null;
+
+      // 7. If linked to a customer order, reserve finished goods for that order and update Order status
+      if (job.orderId) {
+        const linkedOrder = await tx.order.findUnique({
+          where: { id: job.orderId },
+          include: { order_line_items: true },
+        });
+
+        if (linkedOrder) {
+          linkedOrderNo = linkedOrder.orderNo;
+          linkedOrderCustomerId = linkedOrder.customerId;
+          const matchingLine = linkedOrder.order_line_items.find(
+            (li) =>
+              li.originId === (job.originId || finishedGoodsLot.originId) &&
+              li.productForm === job.productForm,
+          );
+
+          const targetReserveKg = matchingLine
+            ? Math.min(finishedGoodsLot.availableWeightKg, matchingLine.weightKg)
+            : finishedGoodsLot.availableWeightKg;
+          const reserveBags = Math.min(actualQty, matchingLine?.quantity ?? actualQty);
+
+          if (targetReserveKg > 0) {
+            await tx.inventoryLot.update({
+              where: { id: finishedGoodsLot.id },
+              data: {
+                availableWeightKg: { decrement: targetReserveKg },
+                reservedWeightKg: { increment: targetReserveKg },
+              },
+            });
+
+            await tx.inventoryReservation.create({
+              data: {
+                lotId: finishedGoodsLot.id,
+                orderId: linkedOrder.id,
+                quantityKg: targetReserveKg,
+                packageCount: reserveBags,
+                status: 'ACTIVE',
+              },
+            });
+          }
+
+          const allReservations = await tx.inventoryReservation.findMany({
+            where: { orderId: linkedOrder.id, status: 'ACTIVE' },
+          });
+          const totalReservedKg = allReservations.reduce((s, r) => s + r.quantityKg, 0);
+          const totalOrderedKg = linkedOrder.order_line_items.reduce((s, li) => s + li.weightKg, 0);
+
+          const nextOrderStatus =
+            totalReservedKg + 0.05 >= totalOrderedKg ? 'PACKED' : 'PARTIALLY_FULFILLED';
+          nextLinkedOrderStatus = nextOrderStatus;
+
+          await tx.order.update({
+            where: { id: linkedOrder.id },
+            data: { status: nextOrderStatus as any },
+          });
+
+          if (nextOrderStatus === 'PACKED' && this.fulfillmentService) {
+            await this.fulfillmentService.ensureFulfillmentForOrder(tx, linkedOrder.id);
+          }
+        }
+      }
+
       return {
         jobId: job.id,
         jobNo: job.jobNo,
@@ -966,8 +1112,165 @@ export class PackagingService {
           warehouseId: finishedGoodsLot.warehouseId,
         },
         consumedLots: deductionDetails,
+        _meta: { linkedOrderNo, linkedOrderCustomerId, nextLinkedOrderStatus },
       };
-    }, { maxWait: 15000, timeout: 35000 });
+    }, { maxWait: 15000, timeout: 35000 }).then(async (res) => {
+      const { _meta, ...publicRes } = res;
+      const targetQty = job.plannedQuantity || job.quantity || actualQty;
+      const hasException =
+        damagedPackages > 0 ||
+        lossPercent > NOTIFICATION_THRESHOLDS.SIGNIFICANT_PACKAGING_LOSS_PCT ||
+        actualQty < targetQty;
+
+      if (_meta.nextLinkedOrderStatus === 'PACKED' && _meta.linkedOrderNo && _meta.linkedOrderCustomerId && job.orderId) {
+        await this.notificationsService?.notifyCustomerByCustomerId?.({
+          customerId: _meta.linkedOrderCustomerId,
+          type: 'ORDER',
+          priority: 'MEDIUM',
+          actionRequired: false,
+          category: 'PRODUCTION',
+          dedupeKey: `cust-order-packed-${job.orderId}`,
+          title: `Order Packaged & Ready — ${_meta.linkedOrderNo}`,
+          message: `Your order ${_meta.linkedOrderNo} (${actualPackagedWeightKg} kg) has finished packaging and is being prepared for delivery.`,
+          entityType: 'Order',
+          entityId: job.orderId,
+        });
+      }
+
+      if (hasException) {
+        await this.notificationsService?.notifyManagersEvent({
+          type: 'STOCK_ALERT',
+          priority: 'HIGH',
+          actionRequired: true,
+          category: 'PRODUCTION',
+          dedupeKey: `packaging-exception-${job.id}`,
+          title: `Packaging Discrepancy / Loss — ${job.jobNo}`,
+          message: `Packaging job ${job.jobNo} (${job.coffee_origins?.name || 'Coffee'}) produced ${actualQty}/${targetQty} packages (${damagedPackages} damaged, ${lossPercent}% coffee loss). Review packaging output.`,
+          entityType: 'PACKING_JOB',
+          entityId: job.id,
+        });
+      } else if (_meta.nextLinkedOrderStatus === 'PACKED' && _meta.linkedOrderNo) {
+        await this.notificationsService?.notifyManagersEvent({
+          type: 'ORDER',
+          priority: 'LOW',
+          actionRequired: false,
+          category: 'PRODUCTION',
+          dedupeKey: `packaging-order-ready-${job.orderId}`,
+          title: `Order Packaged & Ready for Fulfillment — ${_meta.linkedOrderNo}`,
+          message: `Packaging job ${job.jobNo} completed ${actualQty} × ${job.package_sizes.name} (${actualPackagedWeightKg} kg) for ${_meta.linkedOrderNo}.`,
+          entityType: 'Order',
+          entityId: job.orderId!,
+        });
+      }
+
+      return publicRes;
+    });
+  }
+
+  /**
+   * Assign & atomically reserve bulk ROASTED/GROUND lots to an existing PENDING packaging job
+   * (e.g. a job auto-queued from an approved customer order like PKG-ORD-2).
+   */
+  async assignLotsToJob(jobId: string, lots: { lotId: string; quantityKg: number }[]) {
+    const job = await this.prisma.packingJob.findUnique({
+      where: { id: jobId },
+      include: { packing_job_lots: true },
+    });
+    if (!job) throw new NotFoundException('Packaging job not found.');
+    if (job.status === 'COMPLETED' || job.status === 'CANCELLED') {
+      throw new BadRequestException(`Cannot assign lots to a ${job.status} packaging job.`);
+    }
+    if (job.packing_job_lots.length > 0) {
+      throw new BadRequestException('Bulk coffee lots are already assigned to this packaging job.');
+    }
+    if (!Array.isArray(lots) || lots.length === 0) {
+      throw new BadRequestException('At least one bulk coffee lot allocation is required.');
+    }
+
+    const expectedLotType = job.productForm === 'GROUND' ? 'GROUND' : 'ROASTED';
+    const totalAllocated = lots.reduce((s, l) => s + Number(l.quantityKg), 0);
+    if (!Number.isFinite(totalAllocated) || totalAllocated <= 0) {
+      throw new BadRequestException('Allocated weight must be greater than zero.');
+    }
+    if (totalAllocated > job.totalWeightKg + 0.05) {
+      throw new BadRequestException(
+        `Allocated weight (${totalAllocated} kg) cannot exceed packaging job target (${job.totalWeightKg} kg).`,
+      );
+    }
+
+    return this.prisma.$transaction(async (tx) => {
+      for (let i = 0; i < lots.length; i++) {
+        const alloc = lots[i];
+        const qtyKg = Number(alloc.quantityKg);
+        const lot = await tx.inventoryLot.findUnique({ where: { id: alloc.lotId } });
+        if (!lot || !lot.isActive) {
+          throw new BadRequestException(`Bulk lot ${alloc.lotId} not found or inactive.`);
+        }
+        if (lot.type !== expectedLotType) {
+          throw new BadRequestException(
+            `Lot ${lot.lotNo} is type ${lot.type}, expected ${expectedLotType} for ${job.productForm}.`,
+          );
+        }
+        if (lot.type === 'ROASTED' && (lot as any).custodyStatus && (lot as any).custodyStatus !== 'ACCEPTED_BY_STOREKEEPER') {
+          throw new BadRequestException(
+            `Lot ${lot.lotNo} is in custody status "${(lot as any).custodyStatus}" and cannot be packaged until Storekeeper accepts receipt.`,
+          );
+        }
+        const protectedReserveKg = Number((lot as any).reserveAllocatedKg || 0);
+        if ((lot as any).isReserveStock && protectedReserveKg > 0 && job.orderId) {
+          const customerEligibleKg = Math.max(0, Number((lot.availableWeightKg - protectedReserveKg).toFixed(2)));
+          if (qtyKg > customerEligibleKg + 0.05) {
+            throw new BadRequestException(
+              `Cannot allocate ${qtyKg} kg from lot ${lot.lotNo}: ${protectedReserveKg} kg is protected reserve stock (only ${customerEligibleKg} kg is available for regular customer packaging).`,
+            );
+          }
+        }
+        if (job.originId && lot.originId !== job.originId) {
+          throw new BadRequestException(`Lot ${lot.lotNo} origin does not match packaging job origin.`);
+        }
+        if (job.roastLevel && lot.roastLevel !== job.roastLevel) {
+          throw new BadRequestException(`Lot ${lot.lotNo} roast level does not match packaging job.`);
+        }
+
+        const safeAvail = Number(lot.availableWeightKg || 0);
+        if (qtyKg > safeAvail + 0.01) {
+          throw new BadRequestException(`Insufficient available stock in lot ${lot.lotNo}.`);
+        }
+        const deductKg = Math.min(qtyKg, safeAvail);
+        const newAvail = Math.max(0, Math.round((safeAvail - deductKg) * 100) / 100);
+        const newReserved = Math.round((Number(lot.reservedWeightKg || 0) + deductKg) * 100) / 100;
+
+        const res = await tx.inventoryLot.updateMany({
+          where: { id: lot.id, availableWeightKg: { gte: deductKg } },
+          data: {
+            availableWeightKg: newAvail,
+            reservedWeightKg: newReserved,
+          },
+        });
+        if (res.count === 0) {
+          throw new BadRequestException(`Insufficient available stock in lot ${lot.lotNo}.`);
+        }
+
+        await tx.packingJobLot.create({
+          data: {
+            packingJobId: job.id,
+            inventoryLotId: lot.id,
+            allocatedKg: Math.round(deductKg * 100) / 100,
+            sequence: i + 1,
+          },
+        });
+      }
+
+      return tx.packingJob.findUnique({
+        where: { id: job.id },
+        include: {
+          coffee_origins: true,
+          package_sizes: true,
+          packing_materials: true,
+          packing_job_lots: { include: { inventory_lots: true }, orderBy: { sequence: 'asc' } },
+        },
+      });
+    }, { timeout: 25000 });
   }
 
   // ═══════════════════════════════════════════════════════════
@@ -1008,6 +1311,21 @@ export class PackagingService {
       }
 
       return { success: true, message: `Packaging job ${job.jobNo} cancelled and bulk coffee reservations released.` };
-    }, { maxWait: 15000, timeout: 30000 });
+    }, { maxWait: 15000, timeout: 30000 }).then(async (res) => {
+      if (job.orderId) {
+        await this.notificationsService?.notifyManagersEvent({
+          type: 'STOCK_ALERT',
+          priority: 'MEDIUM',
+          actionRequired: false,
+          category: 'PRODUCTION',
+          dedupeKey: `packaging-cancelled-${job.id}`,
+          title: `Packaging Job Cancelled — ${job.jobNo}`,
+          message: `Order-linked packaging job ${job.jobNo} was cancelled and bulk coffee reservations were released.`,
+          entityType: 'PACKING_JOB',
+          entityId: job.id,
+        });
+      }
+      return res;
+    });
   }
 }

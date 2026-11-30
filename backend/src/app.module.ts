@@ -1,4 +1,6 @@
 import { Module } from '@nestjs/common';
+import { APP_GUARD } from '@nestjs/core';
+import { BlockCustomerGuard } from './common/guards/block-customer.guard';
 import { ConfigModule } from '@nestjs/config';
 import { ThrottlerModule } from '@nestjs/throttler';
 import { ScheduleModule } from '@nestjs/schedule';
@@ -42,6 +44,15 @@ import { ReportingModule } from './modules/reporting/reporting.module';
 import { WorkflowModule } from './modules/workflow/workflow.module';
 import { SupplierPortalModule } from './modules/supplier-portal/supplier-portal.module';
 import { PurchasingRequestsModule } from './modules/purchasing-requests/purchasing-requests.module';
+import { PortalModule } from './modules/portal/portal.module';
+import { RegistrationModule } from './modules/registration/registration.module';
+import { SalesRepresentativesModule } from './modules/sales-representatives/sales-representatives.module';
+import { SalesCommissionsModule } from './modules/sales-commissions/sales-commissions.module';
+import { SalesRepPortalModule } from './modules/sales-rep-portal/sales-rep-portal.module';
+import { GeneralMaterialsModule } from './modules/general-materials/general-materials.module';
+import { FulfillmentModule } from './modules/fulfillment/fulfillment.module';
+import { GreenHandoverModule } from './modules/green-handover/green-handover.module';
+import { RoastedHandoverModule } from './modules/roasted-handover/roasted-handover.module';
 
 @Module({
   imports: [
@@ -103,6 +114,26 @@ import { PurchasingRequestsModule } from './modules/purchasing-requests/purchasi
     WorkflowModule,
     SupplierPortalModule,
     PurchasingRequestsModule,
+    PortalModule,
+    RegistrationModule,
+    SalesRepresentativesModule,
+    SalesCommissionsModule,
+    SalesRepPortalModule,
+    GeneralMaterialsModule,
+    FulfillmentModule,
+    GreenHandoverModule,
+    RoastedHandoverModule,
+  ],
+  providers: [
+    // Global guard: blocks CUSTOMER-role users from all internal ERP endpoints.
+    // Portal routes and public auth endpoints must be decorated with @SkipCustomerBlock().
+    // Because APP_GUARD runs before controller-level @UseGuards(JwtAuthGuard),
+    // BlockCustomerGuard inspects req.user if present or verifies the Bearer JWT
+    // directly so CUSTOMER identity is always enforced.
+    {
+      provide: APP_GUARD,
+      useClass: BlockCustomerGuard,
+    },
   ],
 })
 export class AppModule {}

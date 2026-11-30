@@ -3,7 +3,7 @@ import Modal, { SubmitBtn, Badge } from '../components/Modal';
 import api from '../lib/api';
 
 interface BankAccount {
-  id: number;
+  id: string;
   accountNumber: string;
   bankName: string;
   accountName: string;
@@ -13,15 +13,17 @@ interface BankAccount {
 }
 
 interface BankTransaction {
-  id: number;
+  id: string;
   transactionNo: string;
-  bankAccountId: number;
-  type: 'CREDIT' | 'DEBIT';
+  bankAccountId: string;
+  type: 'CREDIT' | 'DEPOSIT' | 'DEBIT' | 'WITHDRAWAL';
   amount: number;
   balanceAfter: number;
   description: string;
   transactionDate: string;
 }
+
+const isInflowType = (type: string) => type === 'CREDIT' || type === 'DEPOSIT';
 
 const th: React.CSSProperties = {
   padding: '0.7rem 1rem',
@@ -84,8 +86,12 @@ export default function BankingPage() {
         api.get('/banking/accounts'),
         api.get('/banking/transactions'),
       ]);
-      setAccounts(accRes.data.data ?? accRes.data);
+      const accList = accRes.data.data ?? accRes.data;
+      setAccounts(accList);
       setTransactions(txRes.data.data ?? txRes.data);
+      if (Array.isArray(accList) && accList.length > 0) {
+        setTxForm(f => f.bankAccountId ? f : { ...f, bankAccountId: accList[0].id });
+      }
     } catch (e: any) {
       alert('Failed to load banking data: ' + (e?.response?.data?.message ?? e.message));
     } finally {
@@ -119,7 +125,7 @@ export default function BankingPage() {
     try {
       await api.post('/banking/transactions', {
         ...txForm,
-        bankAccountId: parseInt(txForm.bankAccountId),
+        bankAccountId: txForm.bankAccountId,
         amount: parseFloat(txForm.amount),
       });
       setShowTxModal(false);
@@ -137,13 +143,13 @@ export default function BankingPage() {
 
   const totalETB = accounts.filter(a => a.currency === 'ETB').reduce((s, a) => s + a.balance, 0);
   const totalUSD = accounts.filter(a => a.currency === 'USD').reduce((s, a) => s + a.balance, 0);
-  const totalCredits = transactions.filter(t => t.type === 'CREDIT').reduce((s, t) => s + t.amount, 0);
-  const totalDebits = transactions.filter(t => t.type === 'DEBIT').reduce((s, t) => s + t.amount, 0);
+  const totalCredits = transactions.filter(t => isInflowType(t.type)).reduce((s, t) => s + t.amount, 0);
+  const totalDebits = transactions.filter(t => !isInflowType(t.type)).reduce((s, t) => s + t.amount, 0);
 
   const fmtAmt = (n: number, cur = 'ETB') =>
     `${cur} ${n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
-  const accById = (id: number) => accounts.find(a => a.id === id);
+  const accById = (id: string) => accounts.find(a => a.id === id);
 
   if (loading) {
     return (
@@ -254,9 +260,9 @@ export default function BankingPage() {
       {activeTab === 'transactions' && (
         <>
           <div style={{ display: 'flex', gap: '1rem', marginBottom: '1.8rem', flexWrap: 'wrap' }}>
-            <KpiCard label="Total Credits" value={`ETB ${totalCredits.toLocaleString('en-US', { minimumFractionDigits: 2 })}`} sub={`${transactions.filter(t => t.type === 'CREDIT').length} credit(s)`} accent="#34d399" />
-            <KpiCard label="Total Debits" value={`ETB ${totalDebits.toLocaleString('en-US', { minimumFractionDigits: 2 })}`} sub={`${transactions.filter(t => t.type === 'DEBIT').length} debit(s)`} accent="#f87171" />
-            <KpiCard label="Net Position" value={`ETB ${(totalCredits - totalDebits).toLocaleString('en-US', { minimumFractionDigits: 2 })}`} sub="Credits − Debits" accent={totalCredits - totalDebits >= 0 ? '#34d399' : '#f87171'} />
+            <KpiCard label="Total Credits / Deposits" value={`ETB ${totalCredits.toLocaleString('en-US', { minimumFractionDigits: 2 })}`} sub={`${transactions.filter(t => isInflowType(t.type)).length} inflow(s)`} accent="#34d399" />
+            <KpiCard label="Total Debits / Withdrawals" value={`ETB ${totalDebits.toLocaleString('en-US', { minimumFractionDigits: 2 })}`} sub={`${transactions.filter(t => !isInflowType(t.type)).length} outflow(s)`} accent="#f87171" />
+            <KpiCard label="Net Position" value={`ETB ${(totalCredits - totalDebits).toLocaleString('en-US', { minimumFractionDigits: 2 })}`} sub="Inflows − Outflows" accent={totalCredits - totalDebits >= 0 ? '#34d399' : '#f87171'} />
             <KpiCard label="Total Transactions" value={String(transactions.length)} sub="All time" />
           </div>
 
@@ -289,15 +295,15 @@ export default function BankingPage() {
                         <td style={td}>{acc ? `${acc.bankName} · ${acc.accountNumber}` : `ID ${tx.bankAccountId}`}</td>
                         <td style={td}>
                           <span style={{
-                            background: tx.type === 'CREDIT' ? 'rgba(52,211,153,0.12)' : 'rgba(248,113,113,0.12)',
-                            color: tx.type === 'CREDIT' ? '#34d399' : '#f87171',
+                            background: isInflowType(tx.type) ? 'rgba(52,211,153,0.12)' : 'rgba(248,113,113,0.12)',
+                            color: isInflowType(tx.type) ? '#34d399' : '#f87171',
                             fontSize: '0.72rem', fontWeight: 700, padding: '3px 10px', borderRadius: 20,
                           }}>
-                            {tx.type === 'CREDIT' ? '▲ CREDIT' : '▼ DEBIT'}
+                            {isInflowType(tx.type) ? '▲ DEPOSIT (IN)' : '▼ WITHDRAWAL (OUT)'}
                           </span>
                         </td>
-                        <td style={{ ...td, fontWeight: 700, color: tx.type === 'CREDIT' ? '#34d399' : '#f87171' }}>
-                          {tx.type === 'CREDIT' ? '+' : '−'} ETB {tx.amount.toLocaleString('en-US', { minimumFractionDigits: 2 })}
+                        <td style={{ ...td, fontWeight: 700, color: isInflowType(tx.type) ? '#34d399' : '#f87171' }}>
+                          {isInflowType(tx.type) ? '+' : '−'} ETB {tx.amount.toLocaleString('en-US', { minimumFractionDigits: 2 })}
                         </td>
                         <td style={{ ...td, color: 'var(--text-primary)', fontWeight: 600 }}>
                           ETB {(tx.balanceAfter ?? 0).toLocaleString('en-US', { minimumFractionDigits: 2 })}

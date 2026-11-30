@@ -1,10 +1,14 @@
-import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
+import { Injectable, NotFoundException, BadRequestException, Optional } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { PaginationDto, paginate } from '../../common/dto/pagination.dto';
+import { NotificationsService } from '../notifications/notifications.service';
 
 @Injectable()
 export class PayrollService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() private readonly notificationsService?: NotificationsService,
+  ) {}
 
   async findAllRuns(query: PaginationDto) {
     const { page = 1, limit = 20 } = query;
@@ -31,6 +35,13 @@ export class PayrollService {
       payrollRunId: payrollRun.id, userId: u.id, employeeName: u.name, employeeId: u.employeeId ?? u.id,
       basicSalary: baseSalary, grossSalary: baseSalary, incomeTax: tax, netSalary: baseSalary - tax, totalDeductions: tax,
     })) });
+    await this.notificationsService?.notifyManagersActionRequired({
+      type: 'PAYROLL',
+      title: `Payroll Run Approval Required — ${runNo}`,
+      message: `Payroll run ${runNo} for ${month}/${year} (${users.length} employees, Net ETB ${Number(payrollRun.totalNet).toLocaleString()}) is awaiting Manager approval.`,
+      entityType: 'PayrollRun',
+      entityId: payrollRun.id,
+    });
     return this.prisma.payrollRun.findUnique({ where: { id: payrollRun.id }, include: { _count: { select: { payroll_employees: true } } } });
   }
 
@@ -38,7 +49,9 @@ export class PayrollService {
     const run = await this.prisma.payrollRun.findUnique({ where: { id } });
     if (!run) throw new NotFoundException('Payroll run not found');
     if (run.status === 'APPROVED') throw new BadRequestException('Already approved');
-    return this.prisma.payrollRun.update({ where: { id }, data: { status: 'APPROVED', approvedById, approvedAt: new Date() } });
+    const updated = await this.prisma.payrollRun.update({ where: { id }, data: { status: 'APPROVED', approvedById, approvedAt: new Date() } });
+    await this.notificationsService?.resolveActionableNotifications('PayrollRun', id);
+    return updated;
   }
 
   async getRunEmployees(runId: string) {

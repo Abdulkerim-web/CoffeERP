@@ -1,13 +1,18 @@
-import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
+import { Injectable, NotFoundException, BadRequestException, Optional } from '@nestjs/common';
+import { UserRole } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { CreateInspectionDto } from './dto/create-inspection.dto';
 import { CreateCuppingDto } from './dto/create-cupping.dto';
 import { SubmitCuppingScoreDto } from './dto/submit-cupping-score.dto';
 import { PaginationDto, paginate } from '../../common/dto/pagination.dto';
+import { NotificationsService } from '../notifications/notifications.service';
 
 @Injectable()
 export class QualityService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() private readonly notificationsService?: NotificationsService,
+  ) {}
 
   // ═══════════════════════════════════════════════════════════
   //  INSPECTIONS — Create, Pass, Reject, Partial Accept
@@ -84,7 +89,7 @@ export class QualityService {
     const inspection = await this.prisma.qualityInspection.findUnique({ 
       where: { id },
       include: { 
-        receiving_records: { include: { suppliers: true } },
+        receiving_records: { include: { suppliers: true, purchase_orders: { select: { id: true, orderNo: true } } } },
         coffee_origins: true,
       }
     });
@@ -120,15 +125,52 @@ export class QualityService {
     // Update supplier quality metrics
     await this.updateSupplierQualityMetrics(inspection.receiving_records.supplierId);
 
-    // Notify storekeepers and managers
-    await this.notifyRoles(
-      ['STORE_KEEPER', 'INVENTORY_MANAGER', 'GENERAL_MANAGER', 'OPERATIONS_MANAGER'],
-      'QC_UPDATE',
-      'QC Passed — Action Required ✅',
-      `${inspection.receiving_records.netWeightKg.toLocaleString()} kg of ${inspection.coffee_origins?.name || 'coffee'} from ${inspection.receiving_records.suppliers.name} passed QC (Grade: ${grade}). GRN: ${inspection.receiving_records.grnNo}. Ready for Storekeeper final acceptance.`,
-      'quality_inspection',
-      id,
-    );
+    // Stage 3 (Approved): Notify Storekeeper, Manager, and Operational Users linked to PO
+    const poId = inspection.receiving_records.purchaseOrderId;
+    const poNo = inspection.receiving_records.purchase_orders?.orderNo || inspection.receiving_records.grnNo;
+    const entityType = poId ? 'PURCHASE_ORDER' : 'quality_inspection';
+    const entityId = poId || id;
+    const qty = inspection.receiving_records.netWeightKg.toLocaleString();
+    const originName = inspection.coffee_origins?.name || 'coffee';
+    const supplierName = inspection.receiving_records.suppliers.name;
+
+    if (this.notificationsService) {
+      await Promise.all([
+        this.notificationsService.notifyRolesIdempotent({
+          roles: [UserRole.STORE_KEEPER],
+          type: 'QC_UPDATE',
+          title: `QC Approved — Permanent Receiving Required (${poNo})`,
+          message: `[Stage 3: QC Approved] ${poNo} (${inspection.receiving_records.grnNo}): ${qty} kg of ${originName} from ${supplierName} passed QC (Grade: ${grade}). Please perform permanent inventory receiving.`,
+          entityType,
+          entityId,
+        }),
+        this.notificationsService.notifyRolesIdempotent({
+          roles: [UserRole.GENERAL_MANAGER, UserRole.OPERATIONS_MANAGER],
+          type: 'QC_UPDATE',
+          title: `QC Inspection Passed — ${poNo}`,
+          message: `[Stage 3: QC Approved] ${poNo} (${inspection.receiving_records.grnNo}): ${qty} kg of ${originName} from ${supplierName} passed QC (Grade: ${grade}). Ready for Storekeeper permanent receiving.`,
+          entityType,
+          entityId,
+        }),
+        this.notificationsService.notifyRolesIdempotent({
+          roles: [UserRole.INVENTORY_MANAGER],
+          type: 'QC_UPDATE',
+          title: `QC Passed for ${poNo} — Ready for Acceptance`,
+          message: `[Stage 3: QC Approved] ${poNo} (${inspection.receiving_records.grnNo}) passed QC (${qty} kg ${originName}, Grade: ${grade}). Pending Storekeeper permanent inventory acceptance.`,
+          entityType,
+          entityId,
+        }),
+      ]);
+    } else {
+      await this.notifyRoles(
+        ['STORE_KEEPER', 'INVENTORY_MANAGER', 'GENERAL_MANAGER', 'OPERATIONS_MANAGER'],
+        'QC_UPDATE',
+        `QC Approved — Permanent Receiving Required (${poNo})`,
+        `[Stage 3: QC Approved] ${qty} kg of ${originName} from ${supplierName} passed QC (Grade: ${grade}). GRN: ${inspection.receiving_records.grnNo}. Ready for Storekeeper final acceptance.`,
+        entityType,
+        entityId,
+      );
+    }
 
     return updated;
   }
@@ -137,7 +179,7 @@ export class QualityService {
     const inspection = await this.prisma.qualityInspection.findUnique({ 
       where: { id },
       include: {
-        receiving_records: { include: { suppliers: true } },
+        receiving_records: { include: { suppliers: true, purchase_orders: { select: { id: true, orderNo: true } } } },
         coffee_origins: true,
       }
     });
@@ -178,15 +220,44 @@ export class QualityService {
     // Update supplier quality metrics
     await this.updateSupplierQualityMetrics(inspection.receiving_records.supplierId);
 
-    // Notify storekeepers and managers
-    await this.notifyRoles(
-      ['STORE_KEEPER', 'INVENTORY_MANAGER', 'GENERAL_MANAGER', 'OPERATIONS_MANAGER'],
-      'STOCK_ALERT',
-      'QC Failed — Shipment Quarantined ❌',
-      `${inspection.receiving_records.netWeightKg.toLocaleString()} kg from ${inspection.receiving_records.suppliers.name} failed QC. GRN: ${inspection.receiving_records.grnNo}. Shipment quarantined — Storekeeper must arrange return. Reason: ${notes}`,
-      'quality_inspection',
-      id,
-    );
+    // Stage 3 (Rejected): Notify Manager and Storekeeper immediately — permanent receiving blocked
+    const poId = inspection.receiving_records.purchaseOrderId;
+    const poNo = inspection.receiving_records.purchase_orders?.orderNo || inspection.receiving_records.grnNo;
+    const entityType = poId ? 'PURCHASE_ORDER' : 'quality_inspection';
+    const entityId = poId || id;
+    const qty = inspection.receiving_records.netWeightKg.toLocaleString();
+    const originName = inspection.coffee_origins?.name || 'coffee';
+    const supplierName = inspection.receiving_records.suppliers.name;
+
+    if (this.notificationsService) {
+      await Promise.all([
+        this.notificationsService.notifyRolesIdempotent({
+          roles: [UserRole.GENERAL_MANAGER, UserRole.OPERATIONS_MANAGER],
+          type: 'STOCK_ALERT',
+          title: `QC Rejected — Shipment Quarantined (${poNo})`,
+          message: `[Stage 3: QC Rejected] ${poNo} (${inspection.receiving_records.grnNo}): ${qty} kg of ${originName} from ${supplierName} FAILED QC and is quarantined. Permanent inventory receiving is BLOCKED. Reason: ${notes}`,
+          entityType,
+          entityId,
+        }),
+        this.notificationsService.notifyRolesIdempotent({
+          roles: [UserRole.STORE_KEEPER],
+          type: 'STOCK_ALERT',
+          title: `QC Rejected — Permanent Receiving Blocked (${poNo})`,
+          message: `[Stage 3: QC Rejected] ${poNo} (${inspection.receiving_records.grnNo}) from ${supplierName} FAILED QC (${qty} kg ${originName}). Shipment is quarantined and CANNOT enter permanent inventory. Arrange supplier return. Reason: ${notes}`,
+          entityType,
+          entityId,
+        }),
+      ]);
+    } else {
+      await this.notifyRoles(
+        ['STORE_KEEPER', 'INVENTORY_MANAGER', 'GENERAL_MANAGER', 'OPERATIONS_MANAGER'],
+        'STOCK_ALERT',
+        `QC Rejected — Shipment Quarantined (${poNo})`,
+        `[Stage 3: QC Rejected] ${qty} kg from ${supplierName} failed QC. GRN: ${inspection.receiving_records.grnNo}. Shipment quarantined — permanent receiving blocked. Reason: ${notes}`,
+        entityType,
+        entityId,
+      );
+    }
 
     return updated;
   }
@@ -198,7 +269,7 @@ export class QualityService {
     const inspection = await this.prisma.qualityInspection.findUnique({
       where: { id },
       include: {
-        receiving_records: { include: { suppliers: true } },
+        receiving_records: { include: { suppliers: true, purchase_orders: { select: { id: true, orderNo: true } } } },
         coffee_origins: true,
       },
     });
@@ -246,15 +317,43 @@ export class QualityService {
     // Update supplier quality metrics
     await this.updateSupplierQualityMetrics(inspection.receiving_records.supplierId);
 
-    // Notify storekeepers and managers
-    await this.notifyRoles(
-      ['STORE_KEEPER', 'INVENTORY_MANAGER', 'GENERAL_MANAGER', 'OPERATIONS_MANAGER'],
-      'QC_UPDATE',
-      'Partial QC Acceptance — Action Required ⚠️',
-      `${acceptedQuantityKg.toLocaleString()} kg approved, ${rejectedQuantityKg.toLocaleString()} kg rejected from ${inspection.receiving_records.suppliers.name}. GRN: ${inspection.receiving_records.grnNo}. Grade: ${grade}. Storekeeper must confirm final acceptance.`,
-      'quality_inspection',
-      id,
-    );
+    // Stage 3 (Partial Approved): Notify Storekeeper, Manager, and Operational Users linked to PO
+    const poId = inspection.receiving_records.purchaseOrderId;
+    const poNo = inspection.receiving_records.purchase_orders?.orderNo || inspection.receiving_records.grnNo;
+    const entityType = poId ? 'PURCHASE_ORDER' : 'quality_inspection';
+    const entityId = poId || id;
+    const originName = inspection.coffee_origins?.name || 'coffee';
+    const supplierName = inspection.receiving_records.suppliers.name;
+
+    if (this.notificationsService) {
+      await Promise.all([
+        this.notificationsService.notifyRolesIdempotent({
+          roles: [UserRole.STORE_KEEPER],
+          type: 'QC_UPDATE',
+          title: `Partial QC Approved — Permanent Receiving Required (${poNo})`,
+          message: `[Stage 3: QC Partial Approval] ${poNo} (${inspection.receiving_records.grnNo}): ${acceptedQuantityKg.toLocaleString()} kg of ${originName} from ${supplierName} approved (${rejectedQuantityKg.toLocaleString()} kg rejected, Grade: ${grade}). Please perform permanent inventory receiving for approved quantity.`,
+          entityType,
+          entityId,
+        }),
+        this.notificationsService.notifyRolesIdempotent({
+          roles: [UserRole.GENERAL_MANAGER, UserRole.OPERATIONS_MANAGER, UserRole.INVENTORY_MANAGER],
+          type: 'QC_UPDATE',
+          title: `Partial QC Approval — ${poNo}`,
+          message: `[Stage 3: QC Partial Approval] ${poNo} (${inspection.receiving_records.grnNo}): ${acceptedQuantityKg.toLocaleString()} kg approved, ${rejectedQuantityKg.toLocaleString()} kg rejected from ${supplierName} (Grade: ${grade}).`,
+          entityType,
+          entityId,
+        }),
+      ]);
+    } else {
+      await this.notifyRoles(
+        ['STORE_KEEPER', 'INVENTORY_MANAGER', 'GENERAL_MANAGER', 'OPERATIONS_MANAGER'],
+        'QC_UPDATE',
+        `Partial QC Approved — Permanent Receiving Required (${poNo})`,
+        `${acceptedQuantityKg.toLocaleString()} kg approved, ${rejectedQuantityKg.toLocaleString()} kg rejected from ${supplierName}. GRN: ${inspection.receiving_records.grnNo}. Grade: ${grade}. Storekeeper must confirm final acceptance.`,
+        entityType,
+        entityId,
+      );
+    }
 
     return updated;
   }

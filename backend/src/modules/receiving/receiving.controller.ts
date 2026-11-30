@@ -1,4 +1,4 @@
-import { Controller, Get, Post, Put, Body, Param, Query, UseGuards, HttpCode, HttpStatus } from '@nestjs/common';
+import { Controller, Get, Post, Put, Body, Param, Query, Req, UseGuards, HttpCode, HttpStatus } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
 import { UserRole } from '@prisma/client';
 import { ReceivingService } from './receiving.service';
@@ -16,10 +16,10 @@ export class ReceivingController {
   constructor(private readonly receivingService: ReceivingService) {}
 
   @Post()
-  @Roles(UserRole.STORE_KEEPER, UserRole.INVENTORY_MANAGER)
-  @ApiOperation({ summary: 'Record a physical delivery into temporary holding' })
-  async create(@Body() dto: CreateReceivingDto) {
-    const data = await this.receivingService.create(dto);
+  @Roles(UserRole.STORE_KEEPER)
+  @ApiOperation({ summary: 'Record a physical delivery into temporary holding (Storekeeper only)' })
+  async create(@Body() dto: CreateReceivingDto, @Req() req: any) {
+    const data = await this.receivingService.create(dto, req.user?.id, req.user?.role);
     return { success: true, data, message: 'Delivery recorded in temporary holding' };
   }
 
@@ -52,9 +52,16 @@ export class ReceivingController {
   @ApiOperation({ summary: 'Storekeeper confirms final acceptance and posts accepted quantity to inventory' })
   async confirm(
     @Param('id') id: string,
-    @Body('warehouseId') warehouseId: string,
+    @Body() body: { warehouseId: string; acceptedWeightKg?: number },
+    @Req() req: any,
   ) {
-    const data = await this.receivingService.confirm(id, warehouseId);
+    const data = await this.receivingService.confirm(
+      id,
+      body.warehouseId,
+      req.user?.id,
+      req.user?.role,
+      body.acceptedWeightKg,
+    );
     return { success: true, data, message: 'Accepted coffee posted to green inventory' };
   }
 
@@ -62,8 +69,8 @@ export class ReceivingController {
   @Roles(UserRole.STORE_KEEPER)
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Storekeeper records rejected coffee as quarantined/returned after QC rejection' })
-  async reject(@Param('id') id: string, @Body('reason') reason: string) {
-    const data = await this.receivingService.reject(id, reason);
+  async reject(@Param('id') id: string, @Body('reason') reason: string, @Req() req: any) {
+    const data = await this.receivingService.reject(id, reason, req.user?.id, req.user?.role);
     return { success: true, data, message: 'Rejected coffee recorded separately from usable inventory' };
   }
 }

@@ -3,7 +3,12 @@ import api from '../lib/api';
 import { useAuthStore } from '../store/authStore';
 
 export default function SupplierPortalPage() {
+  const [portalTab, setPortalTab] = useState<'requests' | 'payments'>('requests');
   const [requests, setRequests] = useState<any[]>([]);
+  const [payables, setPayables] = useState<any[]>([]);
+  const [supplierPayments, setSupplierPayments] = useState<any[]>([]);
+  const [paymentModal, setPaymentModal] = useState<{ mode: 'confirm' | 'dispute'; payment: any } | null>(null);
+  const [paymentNote, setPaymentNote] = useState('');
   const [selectedRequest, setSelectedRequest] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [responding, setResponding] = useState(false);
@@ -18,12 +23,55 @@ export default function SupplierPortalPage() {
   async function loadRequests() {
     setLoading(true);
     try {
-      const r = await api.get('/purchasing-requests/supplier/my-requests');
+      const [r, p] = await Promise.all([
+        api.get('/purchasing-requests/supplier/my-requests'),
+        api.get('/supplier-portal/payments').catch(() => ({ data: { data: { payables: [], payments: [] } } })),
+      ]);
       setRequests(r.data?.data || []);
+      setPayables(p.data?.data?.payables || []);
+      setSupplierPayments(p.data?.data?.payments || []);
     } catch (err: any) {
       console.error('Error loading requests:', err);
     } finally {
       setLoading(false);
+    }
+  }
+
+  async function handleConfirmPayment() {
+    if (!paymentModal) return;
+    setResponding(true);
+    try {
+      await api.post(`/supplier-portal/payments/${paymentModal.payment.id}/confirm`, {
+        notes: paymentNote || undefined,
+      });
+      setPaymentModal(null);
+      setPaymentNote('');
+      loadRequests();
+    } catch (err: any) {
+      alert(err.response?.data?.message || 'Failed to confirm payment receipt');
+    } finally {
+      setResponding(false);
+    }
+  }
+
+  async function handleDisputePayment() {
+    if (!paymentModal) return;
+    if (!paymentNote.trim() || paymentNote.trim().length < 5) {
+      alert('Please enter a clear discrepancy reason (at least 5 characters).');
+      return;
+    }
+    setResponding(true);
+    try {
+      await api.post(`/supplier-portal/payments/${paymentModal.payment.id}/dispute`, {
+        reason: paymentNote.trim(),
+      });
+      setPaymentModal(null);
+      setPaymentNote('');
+      loadRequests();
+    } catch (err: any) {
+      alert(err.response?.data?.message || 'Failed to submit discrepancy report');
+    } finally {
+      setResponding(false);
     }
   }
 
@@ -103,19 +151,162 @@ export default function SupplierPortalPage() {
   return (
     <div style={{ padding:'2rem', maxWidth:1400, margin:'0 auto' }}>
       {/* Header */}
-      <div style={{ marginBottom:'2rem' }}>
-        <div style={{ display:'flex', alignItems:'center', gap:12, marginBottom:8 }}>
-          <div style={{ fontSize:32 }}>📋</div>
+      <div style={{ marginBottom:'1.5rem', display:'flex', justifyContent:'space-between', alignItems:'flex-end', flexWrap:'wrap', gap:16 }}>
+        <div style={{ display:'flex', alignItems:'center', gap:12 }}>
+          <div style={{ fontSize:32 }}>🏭</div>
           <div>
             <h1 style={{ fontSize:'2rem', fontWeight:800, color:'var(--text-primary)', margin:0 }}>
-              Purchasing Requests
+              Supplier Portal
             </h1>
             <p style={{ color:'var(--text-muted)', fontSize:15, margin:'4px 0 0' }}>
-              Welcome, {user?.name} — Manage your purchasing requests and responses
+              Welcome, {user?.name} — Manage purchasing requests &amp; confirm payment receipts
             </p>
           </div>
         </div>
+
+        <div style={{ display:'flex', gap:8 }}>
+          <button
+            onClick={() => setPortalTab('requests')}
+            style={{
+              padding:'10px 18px',
+              borderRadius:8,
+              border: portalTab === 'requests' ? '1px solid #f59e0b' : '1px solid rgba(255,255,255,0.1)',
+              background: portalTab === 'requests' ? 'rgba(245,158,11,0.16)' : 'rgba(255,255,255,0.03)',
+              color: portalTab === 'requests' ? '#fbbf24' : 'var(--text-muted)',
+              fontWeight:700,
+              cursor:'pointer',
+            }}
+          >
+            📋 Purchasing Requests ({requests.length})
+          </button>
+          <button
+            onClick={() => setPortalTab('payments')}
+            style={{
+              padding:'10px 18px',
+              borderRadius:8,
+              border: portalTab === 'payments' ? '1px solid #10b981' : '1px solid rgba(255,255,255,0.1)',
+              background: portalTab === 'payments' ? 'rgba(16,185,129,0.16)' : 'rgba(255,255,255,0.03)',
+              color: portalTab === 'payments' ? '#34d399' : 'var(--text-muted)',
+              fontWeight:700,
+              cursor:'pointer',
+            }}
+          >
+            💳 Payments &amp; Confirmations ({supplierPayments.length})
+          </button>
+        </div>
       </div>
+
+      {portalTab === 'payments' && (
+        <div style={{ display:'flex', flexDirection:'column', gap:'1.5rem' }}>
+          <div className="card" style={{ padding:'1.5rem' }}>
+            <h2 style={{ fontSize:'1.2rem', fontWeight:800, marginBottom:'1rem', color:'var(--text-primary)' }}>
+              💳 Recorded Payments &amp; Receipt Confirmation
+            </h2>
+            {supplierPayments.length === 0 ? (
+              <div style={{ padding:'2.5rem', textAlign:'center', color:'var(--text-muted)' }}>
+                No disbursements have been recorded for your account yet.
+              </div>
+            ) : (
+              <div style={{ overflowX:'auto' }}>
+                <table style={{ width:'100%', borderCollapse:'collapse' }}>
+                  <thead>
+                    <tr style={{ borderBottom:'1px solid rgba(255,255,255,0.08)', textAlign:'left', fontSize:12, color:'var(--text-muted)' }}>
+                      <th style={{ padding:'10px 12px' }}>Payment #</th>
+                      <th style={{ padding:'10px 12px' }}>Payable / GRN</th>
+                      <th style={{ padding:'10px 12px' }}>Date</th>
+                      <th style={{ padding:'10px 12px' }}>Amount</th>
+                      <th style={{ padding:'10px 12px' }}>Method &amp; Ref</th>
+                      <th style={{ padding:'10px 12px' }}>Status</th>
+                      <th style={{ padding:'10px 12px', textAlign:'right' }}>Action</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {supplierPayments.map((sp: any) => (
+                      <tr key={sp.id} style={{ borderBottom:'1px solid rgba(255,255,255,0.05)', fontSize:13 }}>
+                        <td style={{ padding:'12px', fontFamily:'monospace', fontWeight:700, color:'#818cf8' }}>{sp.paymentNo}</td>
+                        <td style={{ padding:'12px' }}>
+                          <div>{sp.payables?.payableNo || '—'}</div>
+                          <div style={{ fontSize:11, color:'var(--text-muted)' }}>
+                            GRN: {sp.payables?.receiving_records?.grnNo || '—'} · PO: {sp.payables?.purchase_orders?.orderNo || '—'}
+                          </div>
+                        </td>
+                        <td style={{ padding:'12px' }}>{sp.paymentDate ? new Date(sp.paymentDate).toLocaleDateString() : '—'}</td>
+                        <td style={{ padding:'12px', fontWeight:800, color:'#10b981' }}>ETB {Number(sp.amount || 0).toLocaleString()}</td>
+                        <td style={{ padding:'12px', fontSize:12 }}>
+                          <div>{sp.method}</div>
+                          <div style={{ color:'var(--text-muted)' }}>{sp.reference || 'No reference'}</div>
+                        </td>
+                        <td style={{ padding:'12px' }}>
+                          <span style={{
+                            padding:'4px 8px',
+                            borderRadius:6,
+                            fontSize:11,
+                            fontWeight:700,
+                            background: sp.status === 'SUPPLIER_CONFIRMED' ? 'rgba(16,185,129,0.16)' : sp.status === 'DISPUTED' ? 'rgba(239,68,68,0.16)' : 'rgba(245,158,11,0.16)',
+                            color: sp.status === 'SUPPLIER_CONFIRMED' ? '#34d399' : sp.status === 'DISPUTED' ? '#f87171' : '#fbbf24',
+                          }}>
+                            {sp.status}
+                          </span>
+                          {sp.disputeReason && <div style={{ fontSize:11, color:'#f87171', marginTop:4 }}>{sp.disputeReason}</div>}
+                        </td>
+                        <td style={{ padding:'12px', textAlign:'right' }}>
+                          {sp.status !== 'SUPPLIER_CONFIRMED' ? (
+                            <div style={{ display:'inline-flex', gap:8 }}>
+                              <button
+                                onClick={() => { setPaymentModal({ mode: 'confirm', payment: sp }); setPaymentNote(''); }}
+                                style={{ padding:'6px 12px', borderRadius:6, border:'1px solid #10b981', background:'rgba(16,185,129,0.15)', color:'#34d399', fontWeight:700, fontSize:12, cursor:'pointer' }}
+                              >
+                                ✅ Confirm Receipt
+                              </button>
+                              <button
+                                onClick={() => { setPaymentModal({ mode: 'dispute', payment: sp }); setPaymentNote(''); }}
+                                style={{ padding:'6px 12px', borderRadius:6, border:'1px solid #ef4444', background:'rgba(239,68,68,0.15)', color:'#f87171', fontWeight:700, fontSize:12, cursor:'pointer' }}
+                              >
+                                ⚠️ Report Discrepancy
+                              </button>
+                            </div>
+                          ) : (
+                            <span style={{ fontSize:12, color:'#34d399', fontWeight:700 }}>
+                              Confirmed {sp.supplierConfirmedAt ? new Date(sp.supplierConfirmedAt).toLocaleDateString() : ''}
+                            </span>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+
+          <div className="card" style={{ padding:'1.5rem' }}>
+            <h2 style={{ fontSize:'1.1rem', fontWeight:800, marginBottom:'1rem', color:'var(--text-primary)' }}>
+              📄 Payables &amp; Settlement Summary
+            </h2>
+            {payables.length === 0 ? (
+              <div style={{ color:'var(--text-muted)', fontSize:13 }}>No payables on file.</div>
+            ) : (
+              <div style={{ display:'grid', gridTemplateColumns:'repeat(auto-fit, minmax(260px, 1fr))', gap:'1rem' }}>
+                {payables.map((p: any) => (
+                  <div key={p.id} style={{ padding:'1rem', borderRadius:10, background:'rgba(255,255,255,0.03)', border:'1px solid rgba(255,255,255,0.07)' }}>
+                    <div style={{ display:'flex', justifyContent:'space-between', marginBottom:6 }}>
+                      <strong style={{ fontFamily:'monospace', color:'#f59e0b' }}>{p.payableNo}</strong>
+                      <span style={{ fontSize:11, fontWeight:700 }}>{p.status}</span>
+                    </div>
+                    <div style={{ fontSize:12, color:'var(--text-muted)' }}>GRN: {p.receiving_records?.grnNo || '—'} · PO: {p.purchase_orders?.orderNo || '—'}</div>
+                    <div style={{ marginTop:8, fontSize:13 }}>
+                      Total: <strong>ETB {Number(p.totalAmount || 0).toLocaleString()}</strong> · Paid: <strong style={{ color:'#10b981' }}>ETB {Number(p.paidAmount || 0).toLocaleString()}</strong> · Balance: <strong style={{ color:'#fbbf24' }}>ETB {Number(p.balance || 0).toLocaleString()}</strong>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {portalTab === 'requests' && (
+        <>
 
       {/* Stats Cards */}
       <div style={{ display:'grid', gridTemplateColumns:'repeat(auto-fit, minmax(220px, 1fr))', gap:'1rem', marginBottom:'2rem' }}>
@@ -631,6 +822,55 @@ export default function SupplierPortalPage() {
                 }}
               >
                 {responding ? 'Submitting...' : 'Submit Proposal'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+        </>
+      )}
+
+      {paymentModal && (
+        <div style={{ position:'fixed', inset:0, background:'rgba(0,0,0,0.65)', display:'flex', alignItems:'center', justifyContent:'center', zIndex:999, padding:16 }}>
+          <div className="card" style={{ width:'100%', maxWidth:480, padding:'1.5rem' }}>
+            <h3 style={{ margin:'0 0 8px', fontSize:'1.15rem', fontWeight:800 }}>
+              {paymentModal.mode === 'confirm' ? '✅ Confirm Payment Receipt' : '⚠️ Report Payment Discrepancy'}
+            </h3>
+            <p style={{ fontSize:13, color:'var(--text-muted)', marginBottom:16 }}>
+              Payment <strong>{paymentModal.payment.paymentNo}</strong> — <strong>ETB {Number(paymentModal.payment.amount || 0).toLocaleString()}</strong> ({paymentModal.payment.method})
+            </p>
+            <label style={{ display:'block', fontSize:12, fontWeight:700, marginBottom:6 }}>
+              {paymentModal.mode === 'confirm' ? 'Confirmation Note (optional)' : 'Discrepancy Reason (required) *'}
+            </label>
+            <textarea
+              rows={3}
+              value={paymentNote}
+              onChange={(e) => setPaymentNote(e.target.value)}
+              placeholder={paymentModal.mode === 'confirm' ? 'e.g. Received in our CBE account' : 'Describe the discrepancy (wrong amount, not received, etc.)'}
+              style={{ width:'100%', padding:10, borderRadius:8, background:'rgba(255,255,255,0.05)', border:'1px solid rgba(255,255,255,0.12)', color:'var(--text-primary)', marginBottom:16 }}
+            />
+            <div style={{ display:'flex', justifyContent:'flex-end', gap:10 }}>
+              <button
+                onClick={() => setPaymentModal(null)}
+                disabled={responding}
+                style={{ padding:'8px 16px', borderRadius:8, border:'1px solid rgba(255,255,255,0.12)', background:'transparent', color:'var(--text-primary)', cursor:'pointer' }}
+              >
+                Cancel
+              </button>
+              <button
+                onClick={paymentModal.mode === 'confirm' ? handleConfirmPayment : handleDisputePayment}
+                disabled={responding}
+                style={{
+                  padding:'8px 16px',
+                  borderRadius:8,
+                  border:'none',
+                  background: paymentModal.mode === 'confirm' ? '#10b981' : '#ef4444',
+                  color:'#fff',
+                  fontWeight:700,
+                  cursor:'pointer',
+                }}
+              >
+                {responding ? 'Saving...' : paymentModal.mode === 'confirm' ? 'Confirm Receipt' : 'Submit Discrepancy'}
               </button>
             </div>
           </div>

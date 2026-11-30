@@ -2,6 +2,25 @@ import React, { useState, useEffect } from 'react';
 import api from '../lib/api';
 import Modal, { SubmitBtn, Badge } from '../components/Modal';
 
+// ─── Portal access modal helpers ───────────────────────────────────────────
+function PortalStatusBadge({ active }: { active: boolean }) {
+  return (
+    <span
+      style={{
+        padding: '2px 8px',
+        borderRadius: 20,
+        fontSize: '0.68rem',
+        fontWeight: 700,
+        background: active ? 'rgba(16,185,129,0.15)' : 'rgba(100,100,120,0.15)',
+        color: active ? '#10b981' : '#94a3b8',
+        letterSpacing: '0.04em',
+      }}
+    >
+      {active ? '🌐 Portal ON' : '⭕ Portal OFF'}
+    </span>
+  );
+}
+
 const thStyle: React.CSSProperties = {
   padding: '0.75rem 1rem',
   textAlign: 'left',
@@ -49,6 +68,16 @@ export default function CustomersPage() {
   const [loadingHistory, setLoadingHistory] = useState(false);
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  // Portal modal state
+  const [openPortal, setOpenPortal] = useState(false);
+  const [portalCustomer, setPortalCustomer] = useState<any>(null);
+  const [portalUsers, setPortalUsers] = useState<any[]>([]);
+  const [loadingPortal, setLoadingPortal] = useState(false);
+  const [portalSaving, setPortalSaving] = useState(false);
+  const [portalError, setPortalError] = useState<string | null>(null);
+  const [openAddPortalUser, setOpenAddPortalUser] = useState(false);
+  const [portalUserForm, setPortalUserForm] = useState({ name: '', email: '', phone: '', password: '' });
 
   // Form state
   const initialForm = {
@@ -166,6 +195,71 @@ export default function CustomersPage() {
     setForm(initialForm);
     setSelectedCustomer(null);
     setErrorMsg(null);
+  }
+
+  // ─── Portal handlers ─────────────────────────────────────────────────
+  async function openPortalModal(customer: any) {
+    setPortalCustomer(customer);
+    setOpenPortal(true);
+    setPortalError(null);
+    await loadPortalUsers(customer.id);
+  }
+
+  async function loadPortalUsers(customerId: string) {
+    setLoadingPortal(true);
+    try {
+      const res = await api.get(`/portal-admin/customers/${customerId}/portal-users`);
+      setPortalUsers(Array.isArray(res.data?.data) ? res.data.data : []);
+    } catch {
+      setPortalUsers([]);
+    } finally {
+      setLoadingPortal(false);
+    }
+  }
+
+  async function togglePortalAccess(customerId: string, enable: boolean) {
+    setPortalSaving(true);
+    setPortalError(null);
+    try {
+      await api.patch(`/portal-admin/customers/${customerId}/portal-access`, { portalIsActive: enable });
+      setPortalCustomer((p: any) => ({ ...p, portalIsActive: enable }));
+      // Update the main list too
+      setData((prev) => prev.map((c) => c.id === customerId ? { ...c, portalIsActive: enable } : c));
+    } catch (err: any) {
+      setPortalError(err?.response?.data?.message ?? 'Failed to update portal access');
+    } finally {
+      setPortalSaving(false);
+    }
+  }
+
+  async function submitAddPortalUser(e: React.FormEvent) {
+    e.preventDefault();
+    if (!portalCustomer) return;
+    setPortalSaving(true);
+    setPortalError(null);
+    try {
+      await api.post(`/portal-admin/customers/${portalCustomer.id}/portal-users`, portalUserForm);
+      setOpenAddPortalUser(false);
+      setPortalUserForm({ name: '', email: '', phone: '', password: '' });
+      await loadPortalUsers(portalCustomer.id);
+    } catch (err: any) {
+      setPortalError(err?.response?.data?.message ?? 'Failed to create portal user');
+    } finally {
+      setPortalSaving(false);
+    }
+  }
+
+  async function deactivatePortalUser(userId: string) {
+    setPortalSaving(true);
+    setPortalError(null);
+    try {
+      await api.patch(`/portal-admin/portal-users/${userId}/deactivate`);
+      setPortalUsers((prev) => prev.map((u) => u.id === userId ? { ...u, status: 'INACTIVE' } : u));
+    } catch (err: any) {
+      setPortalError(err?.response?.data?.message ?? 'Failed to deactivate user');
+    } finally {
+      setPortalSaving(false);
+    }
   }
 
   const f = (k: string, v: any) => setForm((p) => ({ ...p, [k]: v }));
@@ -356,6 +450,7 @@ export default function CustomersPage() {
                   <th style={thStyle}>Credit Limit</th>
                   <th style={thStyle}>Terms</th>
                   <th style={thStyle}>Credit Status</th>
+                  <th style={thStyle}>Portal</th>
                   <th style={{ ...thStyle, textAlign: 'right' }}>Actions</th>
                 </tr>
               </thead>
@@ -452,8 +547,17 @@ export default function CustomersPage() {
                         </span>
                       </td>
 
+                      <td style={tdStyle}><PortalStatusBadge active={!!c.portalIsActive} /></td>
+
                       <td style={{ ...tdStyle, textAlign: 'right' }}>
-                        <div style={{ display: 'flex', gap: 6, justifyContent: 'flex-end' }}>
+                        <div style={{ display: 'flex', gap: 6, justifyContent: 'flex-end', flexWrap: 'wrap' }}>
+                          <button
+                            onClick={() => openPortalModal(c)}
+                            title='Manage Portal Access'
+                            style={{ padding: '6px 10px', background: 'rgba(16,185,129,0.1)', border: '1px solid rgba(16,185,129,0.25)', borderRadius: 6, color: '#10b981', fontSize: 12, fontWeight: 700, cursor: 'pointer' }}
+                          >
+                            ?? Portal
+                          </button>
                           <button
                             onClick={() => openHistoryModal(c)}
                             title="View Customer Order History"
@@ -797,6 +901,127 @@ export default function CustomersPage() {
               </table>
             </div>
           )}
+        </div>
+      </Modal>
+
+      {/* Modal 4: Portal Access Management */}
+      <Modal open={openPortal} onClose={() => { setOpenPortal(false); setPortalCustomer(null); setPortalUsers([]); setPortalError(null); setOpenAddPortalUser(false); }} title={`Portal Access: ${portalCustomer?.name || ''}`} icon="??" width={700}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+          {portalError && (
+            <div style={{ padding: '10px 14px', borderRadius: 8, background: 'rgba(239,68,68,0.15)', border: '1px solid #ef4444', color: '#ef4444', fontSize: 13 }}>
+              ?? {portalError}
+            </div>
+          )}
+
+          {/* Portal access toggle */}
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '14px 16px', background: 'rgba(255,255,255,0.03)', borderRadius: 10, border: '1px solid rgba(255,255,255,0.08)' }}>
+            <div>
+              <div style={{ fontWeight: 700, color: 'var(--text-primary)', fontSize: '0.9rem' }}>Portal Access</div>
+              <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)', marginTop: 3 }}>
+                {portalCustomer?.portalIsActive ? 'Customer can log in and place orders via the portal.' : 'Portal access is currently disabled for this customer.'}
+              </div>
+            </div>
+            <button
+              disabled={portalSaving}
+              onClick={() => togglePortalAccess(portalCustomer?.id, !portalCustomer?.portalIsActive)}
+              style={{
+                padding: '8px 20px',
+                background: portalCustomer?.portalIsActive ? 'rgba(239,68,68,0.15)' : 'rgba(16,185,129,0.15)',
+                border: `1px solid ${portalCustomer?.portalIsActive ? '#ef4444' : '#10b981'}`,
+                borderRadius: 8,
+                color: portalCustomer?.portalIsActive ? '#ef4444' : '#10b981',
+                fontSize: 13,
+                fontWeight: 700,
+                cursor: portalSaving ? 'not-allowed' : 'pointer',
+                whiteSpace: 'nowrap',
+              }}
+            >
+              {portalSaving ? '...' : portalCustomer?.portalIsActive ? '?? Disable Portal' : '?? Enable Portal'}
+            </button>
+          </div>
+
+          {/* Portal users list */}
+          <div>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
+              <div style={{ fontWeight: 700, color: 'var(--text-primary)', fontSize: '0.88rem' }}>
+                Portal Login Accounts ({portalUsers.length})
+              </div>
+              {portalCustomer?.portalIsActive && !openAddPortalUser && (
+                <button
+                  onClick={() => setOpenAddPortalUser(true)}
+                  style={{ padding: '6px 14px', background: 'linear-gradient(135deg,#6366f1,#8b5cf6)', border: 'none', borderRadius: 7, color: '#fff', fontSize: 12, fontWeight: 700, cursor: 'pointer' }}
+                >
+                  + Add Login Account
+                </button>
+              )}
+            </div>
+
+            {/* Add user inline form */}
+            {openAddPortalUser && (
+              <form onSubmit={submitAddPortalUser} style={{ padding: 14, background: 'rgba(99,102,241,0.06)', borderRadius: 10, border: '1px solid rgba(99,102,241,0.2)', marginBottom: 12, display: 'flex', flexDirection: 'column', gap: 10 }}>
+                <div style={{ fontWeight: 700, color: '#818cf8', fontSize: '0.82rem', marginBottom: 2 }}>New Portal Login Account</div>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+                  <div>
+                    <label style={{ fontSize: '0.72rem', color: 'var(--text-muted)', fontWeight: 700, display: 'block', marginBottom: 4 }}>Full Name *</label>
+                    <input className="modal-input" required value={portalUserForm.name} onChange={e => setPortalUserForm(p => ({ ...p, name: e.target.value }))} placeholder="Buyer Name" />
+                  </div>
+                  <div>
+                    <label style={{ fontSize: '0.72rem', color: 'var(--text-muted)', fontWeight: 700, display: 'block', marginBottom: 4 }}>Email *</label>
+                    <input className="modal-input" required type="email" value={portalUserForm.email} onChange={e => setPortalUserForm(p => ({ ...p, email: e.target.value }))} placeholder="buyer@cafe.et" />
+                  </div>
+                  <div>
+                    <label style={{ fontSize: '0.72rem', color: 'var(--text-muted)', fontWeight: 700, display: 'block', marginBottom: 4 }}>Phone</label>
+                    <input className="modal-input" value={portalUserForm.phone} onChange={e => setPortalUserForm(p => ({ ...p, phone: e.target.value }))} placeholder="+251 91 ..." />
+                  </div>
+                  <div>
+                    <label style={{ fontSize: '0.72rem', color: 'var(--text-muted)', fontWeight: 700, display: 'block', marginBottom: 4 }}>Initial Password *</label>
+                    <input className="modal-input" required type="password" value={portalUserForm.password} onChange={e => setPortalUserForm(p => ({ ...p, password: e.target.value }))} placeholder="Min 8 chars" minLength={8} />
+                  </div>
+                </div>
+                <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
+                  <button type="button" onClick={() => setOpenAddPortalUser(false)} style={{ padding: '7px 16px', background: 'rgba(255,255,255,0.06)', border: '1px solid rgba(255,255,255,0.1)', borderRadius: 7, color: 'var(--text-secondary)', fontSize: 12, cursor: 'pointer' }}>Cancel</button>
+                  <button type="submit" disabled={portalSaving} style={{ padding: '7px 16px', background: 'linear-gradient(135deg,#6366f1,#8b5cf6)', border: 'none', borderRadius: 7, color: '#fff', fontSize: 12, fontWeight: 700, cursor: portalSaving ? 'not-allowed' : 'pointer' }}>
+                    {portalSaving ? 'Creating...' : 'Create Account'}
+                  </button>
+                </div>
+              </form>
+            )}
+
+            {loadingPortal ? (
+              <div style={{ padding: '2rem', textAlign: 'center', color: 'var(--text-muted)' }}>? Loading portal users...</div>
+            ) : portalUsers.length === 0 ? (
+              <div style={{ padding: '2rem', textAlign: 'center', color: 'var(--text-muted)', fontSize: '0.85rem' }}>
+                {portalCustomer?.portalIsActive ? 'No portal accounts yet. Add one above.' : 'Enable portal access first to manage accounts.'}
+              </div>
+            ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                {portalUsers.map((u: any) => (
+                  <div key={u.id} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '10px 14px', background: 'rgba(255,255,255,0.03)', borderRadius: 8, border: '1px solid rgba(255,255,255,0.07)' }}>
+                    <div>
+                      <div style={{ fontWeight: 700, color: 'var(--text-primary)', fontSize: '0.87rem' }}>{u.name}</div>
+                      <div style={{ fontSize: '0.74rem', color: 'var(--text-muted)', marginTop: 2 }}>
+                        {u.email} {u.phone && `� ${u.phone}`}
+                      </div>
+                      <div style={{ fontSize: '0.72rem', marginTop: 3 }}>
+                        <span style={{ padding: '2px 7px', borderRadius: 10, fontSize: '0.68rem', fontWeight: 700, background: u.status === 'ACTIVE' ? 'rgba(16,185,129,0.15)' : 'rgba(239,68,68,0.12)', color: u.status === 'ACTIVE' ? '#10b981' : '#ef4444' }}>
+                          {u.status}
+                        </span>
+                        {u.lastLoginAt && <span style={{ color: 'var(--text-muted)', marginLeft: 8 }}>Last login: {new Date(u.lastLoginAt).toLocaleDateString()}</span>}
+                      </div>
+                    </div>
+                    {u.status === 'ACTIVE' && (
+                      <button
+                        onClick={() => { if (window.confirm(`Deactivate ${u.name}?`)) deactivatePortalUser(u.id); }}
+                        style={{ padding: '5px 11px', background: 'rgba(239,68,68,0.1)', border: '1px solid rgba(239,68,68,0.25)', borderRadius: 6, color: '#ef4444', fontSize: 11, fontWeight: 700, cursor: 'pointer', whiteSpace: 'nowrap' }}
+                      >
+                        ?? Deactivate
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
         </div>
       </Modal>
     </div>

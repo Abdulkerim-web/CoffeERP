@@ -36,7 +36,11 @@
   "exclude": [
     "prisma/demo-seed.ts",
     "prisma/seed.ts",
+    "run-finance-workflow.ts",
     "node_modules",
     "dist"
+  ],
+  "include": [
+    "src/**/*"
   ]
 }

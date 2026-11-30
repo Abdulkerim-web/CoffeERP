@@ -21,16 +21,31 @@ export class AuthService {
     // Try to find user by email first, then by employeeId (username)
     let user = await this.prisma.user.findUnique({
       where: { email: dto.identifier.toLowerCase() },
+      include: { portal_customer: true },
     });
 
     // If not found by email, try employeeId (username)
     if (!user) {
       user = await this.prisma.user.findUnique({
         where: { employeeId: dto.identifier.toLowerCase() },
+        include: { portal_customer: true },
       });
     }
 
     if (!user) {
+      // Check if this email belongs to a pending or denied customer registration
+      const regApp = await this.prisma.customerRegistrationApplication.findFirst({
+        where: { email: dto.identifier.toLowerCase().trim() },
+        orderBy: { submittedAt: 'desc' },
+      });
+      if (regApp && (await bcrypt.compare(dto.password, regApp.passwordHash))) {
+        if (regApp.status === 'PENDING') {
+          throw new ForbiddenException('Your registration is pending manager approval.');
+        }
+        if (regApp.status === 'DENIED') {
+          throw new ForbiddenException('Your registration was not approved. Please contact Flavor Coffee.');
+        }
+      }
       throw new UnauthorizedException('Invalid username/email or password.');
     }
 
@@ -46,6 +61,14 @@ export class AuthService {
 
     if (user.status !== 'ACTIVE') {
       throw new ForbiddenException('Account is inactive. Contact administrator.');
+    }
+
+    if ((user.role as string) === 'CUSTOMER') {
+      if (!user.portal_customer || !user.portal_customer.portalIsActive) {
+        throw new ForbiddenException(
+          'Customer portal access is pending approval or has been disabled.',
+        );
+      }
     }
 
     const passwordValid = await bcrypt.compare(dto.password, user.passwordHash);
@@ -111,7 +134,24 @@ export class AuthService {
       },
     });
 
-    const { passwordHash: _, ...safeUser } = user;
+    const salesRep =
+      user.role === 'SALES_REP'
+        ? await this.prisma.salesRepresentative.findUnique({
+            where: { userId: user.id },
+            select: { id: true, repCode: true, fullName: true, status: true },
+          })
+        : null;
+
+    // Explicit allowlist — never expose passwordHash, MFA secrets, internal flags,
+    // employeeId, department, lockedUntil, failedLoginAttempts, or any unapproved field.
+    const safeUser = {
+      id: user.id,
+      name: user.name,
+      email: user.email,
+      role: user.role,
+      status: user.status,
+      ...(salesRep ? { salesRep } : {}),
+    };
 
     return {
       accessToken,
@@ -201,11 +241,18 @@ export class AuthService {
         avatarColor: true,
         lastLoginAt: true,
         createdAt: true,
+        sales_representative: {
+          select: { id: true, repCode: true, fullName: true, status: true },
+        },
       },
     });
 
     if (!user) throw new UnauthorizedException('User not found.');
-    return user;
+    const { sales_representative, ...rest } = user;
+    return {
+      ...rest,
+      ...(sales_representative ? { salesRep: sales_representative } : {}),
+    };
   }
 
   async changePassword(userId: string, dto: ChangePasswordDto): Promise<void> {

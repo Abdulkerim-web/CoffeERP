@@ -104,6 +104,11 @@ describe('Flavor ERP — Green Coffee to Roasting Workflow', () => {
           }
           if (args.data.reservedWeightKg?.decrement) {
             dbLots[idx].reservedWeightKg -= args.data.reservedWeightKg.decrement;
+          } else if (typeof args.data.reservedWeightKg === 'number') {
+            dbLots[idx].reservedWeightKg = args.data.reservedWeightKg;
+          }
+          if (typeof args.data.availableWeightKg === 'number') {
+            dbLots[idx].availableWeightKg = args.data.availableWeightKg;
           }
           return Promise.resolve(dbLots[idx]);
         }
@@ -206,6 +211,10 @@ describe('Flavor ERP — Green Coffee to Roasting Workflow', () => {
     },
     roastingBatch: {
       count: jest.fn(() => Promise.resolve(dbBatches.length)),
+      findFirst: jest.fn(() => {
+        const sorted = [...dbBatches].sort((a, b) => (b.batchNo || '').localeCompare(a.batchNo || ''));
+        return Promise.resolve(sorted[0] ? { batchNo: sorted[0].batchNo } : null);
+      }),
       create: jest.fn((args: any) => {
         const batch = {
           id: `batch-${Date.now()}`,
@@ -220,8 +229,10 @@ describe('Flavor ERP — Green Coffee to Roasting Workflow', () => {
         if (!batch) return Promise.resolve(null);
         const job = dbJobs.find((j) => j.id === batch.roastingJobId);
         const jobLots = dbJobLots.filter((jl) => jl.roastingJobId === job?.id);
+        const outputLot = batch.outputLotId ? dbLots.find((l) => l.id === batch.outputLotId) : null;
         return Promise.resolve({
           ...batch,
+          output_lot: outputLot || null,
           roasting_jobs: {
             ...job,
             roasting_job_lots: jobLots,
@@ -252,6 +263,9 @@ describe('Flavor ERP — Green Coffee to Roasting Workflow', () => {
         expectedYieldPct: 84.5,
         minYieldPct: 82.0,
       }),
+    },
+    auditLog: {
+      create: jest.fn(() => Promise.resolve({})),
     },
     notification: {
       create: jest.fn().mockResolvedValue({}),
@@ -404,7 +418,8 @@ describe('Flavor ERP — Green Coffee to Roasting Workflow', () => {
       expect(roastedLot.originId).toBe(mockOriginYirg.id);
       expect(roastedLot.roastLevel).toBe('MEDIUM');
       expect(roastedLot.totalWeightKg).toBe(84.2);
-      expect(roastedLot.availableWeightKg).toBe(84.2);
+      expect(roastedLot.availableWeightKg).toBe(0);
+      expect(roastedLot.custodyStatus).toBe('ROASTED_WITH_ROASTER');
       expect(roastedLot.reservedWeightKg).toBe(0);
       expect(roastedLot.notes).toContain('Yield: 84.2%');
       expect(roastedLot.notes).toContain('Loss: 15.8 kg');
@@ -562,13 +577,28 @@ describe('Flavor ERP — Green Coffee to Roasting Workflow', () => {
   });
 
   describe('Scenario 6 — Prevent Duplicate Batch Completion', () => {
-    it('should REJECT completion of an already completed batch', async () => {
+    it('should return existing completion result idempotently without duplicating inventory', async () => {
+      const existingOutLot = {
+        id: 'lot-out-existing',
+        lotNo: 'LOT-2026-0099',
+        originId: mockOriginYirg.id,
+        type: 'ROASTED',
+        roastLevel: 'MEDIUM',
+        totalWeightKg: 42,
+        availableWeightKg: 42,
+        reservedWeightKg: 0,
+      };
+      dbLots.push(existingOutLot);
+
       const completedBatch = {
         id: 'batch-completed',
         batchNo: 'RB-COMPLETED-001',
         greenInputKg: 50,
+        roastedOutputKg: 42,
+        yieldPercent: 84,
         roastLevel: 'MEDIUM',
         status: 'COMPLETED',
+        outputLotId: existingOutLot.id,
         roastingJobId: 'job-1',
         roasting_jobs: {
           id: 'job-1',
@@ -579,13 +609,46 @@ describe('Flavor ERP — Green Coffee to Roasting Workflow', () => {
       };
 
       dbBatches.push(completedBatch);
+      const lotsBefore = dbLots.length;
+      const ledgersBefore = dbLedgers.length;
+
+      const res = await service.completeBatch(completedBatch.id, {
+        roastedOutputKg: 42,
+        warehouseId: mockWhRoasted.id,
+      });
+
+      expect(res.success).toBe(true);
+      expect(res.alreadyCompleted).toBe(true);
+      expect(res.outputLot.lotNo).toBe('LOT-2026-0099');
+      expect(dbLots.length).toBe(lotsBefore);
+      expect(dbLedgers.length).toBe(ledgersBefore);
+    });
+
+    it('should REJECT completion of a COMPLETED batch with missing output lot', async () => {
+      const brokenBatch = {
+        id: 'batch-completed-no-lot',
+        batchNo: 'RB-COMPLETED-BROKEN',
+        greenInputKg: 50,
+        roastLevel: 'MEDIUM',
+        status: 'COMPLETED',
+        outputLotId: null,
+        roastingJobId: 'job-1',
+        roasting_jobs: {
+          id: 'job-1',
+          originId: mockOriginYirg.id,
+          coffee_origins: mockOriginYirg,
+          roasting_job_lots: [],
+        },
+      };
+
+      dbBatches.push(brokenBatch);
 
       await expect(
-        service.completeBatch(completedBatch.id, {
+        service.completeBatch(brokenBatch.id, {
           roastedOutputKg: 42,
           warehouseId: mockWhRoasted.id,
         }),
-      ).rejects.toThrow('Batch already completed');
+      ).rejects.toThrow('has no linked roasted output lot');
     });
   });
 

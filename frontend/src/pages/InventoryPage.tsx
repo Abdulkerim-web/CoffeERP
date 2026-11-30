@@ -10,13 +10,15 @@ const METHODS = ['WASHED','NATURAL'];
 
 export default function InventoryPage() {
   const [lots, setLots]       = useState<any[]>([]);
+  const [holdingLots, setHoldingLots] = useState<any[]>([]);
   const [summary, setSummary] = useState<any>(null);
   const [origins, setOrigins] = useState<any[]>([]);
   const [warehouses, setWh]   = useState<any[]>([]);
   const [loading, setLoad]    = useState(true);
   const [open, setOpen]       = useState(false);
+  const [detailLot, setDetailLot] = useState<any>(null);
   const [saving, setSave]     = useState(false);
-  const [typeFilter, setTypeFilter] = useState<'ALL' | 'GREEN' | 'ROASTED' | 'GROUND'>('ALL');
+  const [typeFilter, setTypeFilter] = useState<'ALL' | 'GREEN' | 'ROASTED' | 'GROUND' | 'HOLDING'>('ALL');
   const [form, setForm]       = useState({ lotNo:'', originId:'', warehouseId:'', type:'GREEN', totalWeightKg:0, pricePerKg:0, harvestYear:2025, grade:'GRADE_1', processingMethod:'WASHED', notes:'' });
 
   useEffect(()=>{ load(); },[]);
@@ -26,9 +28,16 @@ export default function InventoryPage() {
       const [s, o, w] = await Promise.all([api.get('/inventory/summary'), api.get('/inventory/origins'), api.get('/inventory/warehouses')]);
       setSummary(s.data?.data);
       setLots(s.data?.data?.lots ?? []);
+      setHoldingLots(s.data?.data?.holdingLots ?? []);
       setOrigins(Array.isArray(o.data?.data)?o.data.data:[]);
       setWh(Array.isArray(w.data?.data)?w.data.data:[]);
     } catch { } finally { setLoad(false); }
+  }
+  async function openLotDetail(id: string) {
+    try {
+      const r = await api.get(`/inventory/${id}`);
+      setDetailLot(r.data?.data || null);
+    } catch { }
   }
   async function submit(e: React.FormEvent) {
     e.preventDefault(); setSave(true);
@@ -52,8 +61,8 @@ export default function InventoryPage() {
   function resetForm() { setForm({ lotNo:'', originId:'', warehouseId:'', type:'GREEN', totalWeightKg:0, pricePerKg:0, harvestYear:2025, grade:'GRADE_1', processingMethod:'WASHED', notes:'' }); }
   const f = (k:string,v:any) => setForm(p=>({...p,[k]:v}));
 
-  const totalValue  = lots.reduce((s:number,l:any)=>s+((l.availableWeightKg||0)*(l.pricePerKg||0)),0);
-  const totalStockKg= (summary?.totalGreenKg || 0) + (summary?.totalRoastedKg || 0);
+  const totalValue  = summary?.totalValuationETB ?? lots.reduce((s:number,l:any)=>s+((l.availableWeightKg||0)*(l.pricePerKg||l.receiving_records?.purchase_orders?.agreedPricePerKg||0)),0);
+  const visibleLots = typeFilter === 'HOLDING' ? holdingLots : lots.filter(l => typeFilter === 'ALL' || l.type === typeFilter);
 
   return (
     <div style={{ display:'flex', flexDirection:'column', gap:'1.5rem' }}>
@@ -68,11 +77,11 @@ export default function InventoryPage() {
       <div style={{ display:'grid', gridTemplateColumns:'repeat(auto-fit,minmax(150px,1fr))', gap:12 }}>
         {[
           ['Total Stock',`${((summary?.totalGreenKg||0)+(summary?.totalRoastedKg||0)+(summary?.totalGroundKg||0)).toLocaleString()} kg`,'📦','#6366f1'],
-          ['Green Beans',`${((summary?.totalGreenKg||0)/1000).toFixed(1)}K kg`,'🌿','#10b981'],
-          ['Roasted',`${((summary?.totalRoastedKg||0)/1000).toFixed(1)}K kg`,'☕','#f59e0b'],
+          ['Green Beans',`${Number(summary?.totalGreenKg||0).toLocaleString()} kg`,'🌿','#10b981'],
+          ['Roasted',`${Number(summary?.totalRoastedKg||0).toLocaleString()} kg`,'☕','#f59e0b'],
           ['Ground Coffee',`${((summary?.totalGroundKg||0)).toLocaleString()} kg`,'📦','#c084fc'],
           ['Low Stock Alerts',summary?.lowStockAlerts||0,'⚠️','#f43f5e'],
-          ['Stock Value',`ETB ${(totalValue/1000000).toFixed(1)}M`,'💰','#06b6d4'],
+          ['Stock Value',`ETB ${Number(totalValue||0).toLocaleString('en-US', { maximumFractionDigits: 2 })}`,'💰','#06b6d4'],
         ].map(([l,v,i,c])=>(
           <div key={l as string} className="card" style={{ padding:'1rem', borderTop:`3px solid ${c}`, textAlign:'center' }}>
             <div style={{ fontSize:20, marginBottom:4 }}>{i}</div>
@@ -83,10 +92,11 @@ export default function InventoryPage() {
       </div>
       <div style={{ display:'flex', gap:8, alignItems:'center', borderBottom:'1px solid var(--border-subtle)', paddingBottom:8, flexWrap:'wrap' }}>
         {[
-          { key:'ALL', label:`All Lots (${lots.length})` },
+          { key:'ALL', label:`All Accepted (${lots.length})` },
           { key:'GREEN', label:`🌿 Green Coffee (${lots.filter(l=>l.type==='GREEN').length})` },
           { key:'ROASTED', label:`☕ Roasted Coffee (${lots.filter(l=>l.type==='ROASTED').length})` },
           { key:'GROUND', label:`📦 Ground Coffee (${lots.filter(l=>l.type==='GROUND').length})` },
+          { key:'HOLDING', label:`⏳ Holding / Awaiting QC (${holdingLots.length})` },
         ].map(b=>(
           <button
             key={b.key}
@@ -110,39 +120,51 @@ export default function InventoryPage() {
         <div style={{ overflowX:'auto' }}>
           {loading ? <div style={{ padding:'3rem', textAlign:'center', color:'var(--text-muted)' }}>Loading...</div> : (
             <table style={{ width:'100%', borderCollapse:'collapse' }}>
-              <thead><tr>{['Lot No','Type','Origin','Warehouse','Grade / Roast','Available (kg)','Total (kg)','Utilisation','Price/kg','Traceability / Notes'].map(h=><th key={h} style={th}>{h}</th>)}</tr></thead>
+              <thead><tr>{['Lot No','Type','Origin','Warehouse','QC / Acceptance','Available (kg)','Reserved (kg)','Total (kg)','Price/kg & Value','Source / Traceability'].map(h=><th key={h} style={th}>{h}</th>)}</tr></thead>
               <tbody>
-                {lots.filter(l => typeFilter === 'ALL' || l.type === typeFilter).length===0 && (
+                {visibleLots.length===0 && (
                   <tr><td colSpan={10} style={{...td,textAlign:'center',padding:'3rem'}}>No {typeFilter==='ALL'?'':typeFilter.toLowerCase()} lots found.</td></tr>
                 )}
-                {lots.filter(l => typeFilter === 'ALL' || l.type === typeFilter).map((l:any)=>{
-                  const pct = l.totalWeightKg ? Math.round((l.availableWeightKg/l.totalWeightKg)*100) : 0;
+                {visibleLots.map((l:any)=>{
+                  const originName = l.coffee_origins?.name || l.origin?.name || '—';
+                  const whName = l.warehouses?.name || l.warehouse?.name || '—';
+                  const unitCost = l.pricePerKg ?? l.receiving_records?.purchase_orders?.agreedPricePerKg ?? 0;
+                  const lotValue = (l.availableWeightKg || 0) * unitCost;
+                  const rec = l.receiving_records;
+                  const qcRes = rec?.quality_inspections?.result;
+                  const acceptStatus = rec ? rec.status : 'ACCEPTED';
                   return (
-                    <tr key={l.id} onMouseEnter={e=>{(e.currentTarget as HTMLElement).style.background='rgba(255,255,255,0.03)'}} onMouseLeave={e=>{(e.currentTarget as HTMLElement).style.background='transparent'}}>
-                      <td style={{...td,color:'#6366f1',fontWeight:700}}>{l.lotNo}</td>
+                    <tr key={l.id} onClick={()=>openLotDetail(l.id)} style={{ cursor:'pointer' }} onMouseEnter={e=>{(e.currentTarget as HTMLElement).style.background='rgba(255,255,255,0.03)'}} onMouseLeave={e=>{(e.currentTarget as HTMLElement).style.background='transparent'}}>
+                      <td style={{...td,color:'#818cf8',fontWeight:700,fontFamily:'monospace'}}>{l.lotNo}</td>
                       <td style={td}><span style={{ padding:'2px 8px', borderRadius:20, fontSize:10, fontWeight:700, background:l.type==='GREEN'?'rgba(16,185,129,.15)':'rgba(245,158,11,.15)', color:l.type==='GREEN'?'#10b981':'#f59e0b' }}>{l.type}</span></td>
-                      <td style={td}>{l.origin?.name||'—'}</td>
-                      <td style={td}>{l.warehouse?.name||'—'}</td>
-                      <td style={{...td,fontSize:'0.75rem',fontWeight:700}}>
-                        {l.type === 'ROASTED' ? (
-                          <span style={{ color:'#f59e0b' }}>{l.roastLevel || 'MEDIUM'}</span>
-                        ) : (
-                          <span>{l.grade || 'GRADE_1'}</span>
-                        )}
-                      </td>
-                      <td style={{...td,color:'#10b981',fontWeight:700}}>{(l.availableWeightKg||0).toLocaleString()}</td>
-                      <td style={td}>{(l.totalWeightKg||0).toLocaleString()}</td>
+                      <td style={{...td,color:'var(--text-primary)',fontWeight:600}}>{originName}</td>
+                      <td style={td}>{whName}</td>
                       <td style={td}>
-                        <div style={{ display:'flex', alignItems:'center', gap:8 }}>
-                          <div style={{ flex:1, height:6, background:'rgba(255,255,255,0.08)', borderRadius:3 }}>
-                            <div style={{ height:'100%', width:`${pct}%`, background:`linear-gradient(90deg,${pct>60?'#10b981':pct>30?'#f59e0b':'#f43f5e'},transparent)`, borderRadius:3 }}/>
-                          </div>
-                          <span style={{ fontSize:10, color:'var(--text-muted)', minWidth:30 }}>{pct}%</span>
+                        <div style={{ display:'flex', flexDirection:'column', gap:2 }}>
+                          <Badge status={acceptStatus} />
+                          {qcRes && <span style={{ fontSize:10, color: qcRes==='PASSED'?'#10b981':'#f59e0b' }}>QC: {qcRes}</span>}
                         </div>
                       </td>
-                      <td style={{...td,color:'#f59e0b',fontWeight:600}}>{l.pricePerKg?`ETB ${l.pricePerKg?.toFixed(2)}`:'—'}</td>
-                      <td style={{...td,fontSize:'0.75rem',color:'var(--text-muted)',maxWidth:220,overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}}>
-                        {l.notes || '—'}
+                      <td style={{...td,color:'#10b981',fontWeight:800}}>{(l.availableWeightKg||0).toLocaleString()}</td>
+                      <td style={{...td,color:(l.reservedWeightKg||0)>0?'#f59e0b':'var(--text-muted)',fontWeight:600}}>{(l.reservedWeightKg||0).toLocaleString()}</td>
+                      <td style={td}>{(l.totalWeightKg||0).toLocaleString()}</td>
+                      <td style={{...td,color:'#f59e0b',fontWeight:600}}>
+                        {unitCost ? (
+                          <div>
+                            <div>ETB {Number(unitCost).toFixed(2)}/kg</div>
+                            <div style={{ fontSize:10, color:'var(--text-muted)' }}>Val: ETB {lotValue.toLocaleString(undefined,{maximumFractionDigits:0})}</div>
+                          </div>
+                        ) : '—'}
+                      </td>
+                      <td style={{...td,fontSize:'0.75rem',color:'var(--text-muted)',maxWidth:230}}>
+                        {rec ? (
+                          <div>
+                            <div style={{ color:'var(--text-secondary)', fontWeight:600 }}>{rec.suppliers?.name || 'Supplier'}</div>
+                            <div>{rec.grnNo}{rec.purchase_orders?.orderNo ? ` · ${rec.purchase_orders.orderNo}` : ''}</div>
+                          </div>
+                        ) : (
+                          <span style={{ display:'block', overflow:'hidden', textOverflow:'ellipsis', whiteSpace:'nowrap' }}>{l.notes || '—'}</span>
+                        )}
                       </td>
                     </tr>
                   );
@@ -203,6 +225,40 @@ export default function InventoryPage() {
           <div className="modal-field"><label className="modal-label">Notes</label><textarea className="modal-input" value={form.notes} onChange={e=>f('notes',e.target.value)} rows={2} style={{resize:'vertical'}} placeholder="Quality notes, special handling..."/></div>
           <SubmitBtn loading={saving} label="Create Lot" onCancel={()=>{setOpen(false);resetForm();}}/>
         </form>
+      </Modal>
+      <Modal open={!!detailLot} onClose={()=>setDetailLot(null)} title={`Lot Traceability — ${detailLot?.lotNo || ''}`} icon="🔍" width={640}>
+        {detailLot && (
+          <div style={{ display:'flex', flexDirection:'column', gap:12, fontSize:13 }}>
+            <div style={{ display:'grid', gridTemplateColumns:'repeat(3, 1fr)', gap:10, padding:'10px 12px', borderRadius:8, background:'rgba(255,255,255,0.03)', border:'1px solid var(--border-subtle)' }}>
+              <div><div style={{ fontSize:11, color:'var(--text-muted)' }}>Origin</div><strong>{detailLot.coffee_origins?.name}</strong></div>
+              <div><div style={{ fontSize:11, color:'var(--text-muted)' }}>Warehouse</div><strong>{detailLot.warehouses?.name}</strong></div>
+              <div><div style={{ fontSize:11, color:'var(--text-muted)' }}>Available / Total</div><strong style={{ color:'#10b981' }}>{detailLot.availableWeightKg} / {detailLot.totalWeightKg} kg</strong></div>
+            </div>
+            {detailLot.receiving_records && (
+              <div style={{ padding:'10px 12px', borderRadius:8, background:'rgba(16,185,129,0.08)', border:'1px solid rgba(16,185,129,0.25)' }}>
+                <strong>Receiving:</strong> {detailLot.receiving_records.grnNo} · <strong>Supplier:</strong> {detailLot.receiving_records.suppliers?.name} · <strong>PO:</strong> {detailLot.receiving_records.purchase_orders?.orderNo || 'N/A'} · <strong>Status:</strong> {detailLot.receiving_records.status}
+              </div>
+            )}
+            <div>
+              <strong style={{ display:'block', marginBottom:6 }}>Inventory Ledger Movements ({detailLot.inventory_ledger?.length || 0})</strong>
+              <div style={{ maxHeight:200, overflowY:'auto', display:'flex', flexDirection:'column', gap:6 }}>
+                {(detailLot.inventory_ledger || []).map((tx:any)=>(
+                  <div key={tx.id} style={{ padding:'8px 10px', borderRadius:6, background:'rgba(255,255,255,0.02)', border:'1px solid var(--border-subtle)', display:'flex', justifyContent:'space-between', gap:10 }}>
+                    <div>
+                      <span style={{ fontWeight:800, color:tx.type==='IN'?'#10b981':'#f59e0b', marginRight:8 }}>{tx.type}</span>
+                      <span>{tx.reference}</span>
+                      <div style={{ fontSize:11, color:'var(--text-muted)' }}>{tx.notes}</div>
+                    </div>
+                    <div style={{ textAlign:'right', whiteSpace:'nowrap' }}>
+                      <div style={{ fontWeight:700 }}>{tx.type==='IN'?'+':'-'}{tx.quantity} kg</div>
+                      <div style={{ fontSize:11, color:'var(--text-muted)' }}>Bal: {tx.balanceAfter} kg</div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
       </Modal>
     </div>
   );

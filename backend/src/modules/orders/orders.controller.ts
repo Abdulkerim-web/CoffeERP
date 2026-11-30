@@ -47,6 +47,12 @@ export class OrdersController {
   }
 
   @Post()
+  @Roles(
+    UserRole.GENERAL_MANAGER,
+    UserRole.OPERATIONS_MANAGER,
+    UserRole.SALES_REP,
+    UserRole.CUSTOMER,
+  )
   @ApiOperation({ summary: 'Create a new sales order (DRAFT or PENDING_APPROVAL)' })
   async create(@Body() dto: CreateOrderDto, @CurrentUser('id') userId: string) {
     const data = await this.ordersService.create(dto, userId);
@@ -78,6 +84,11 @@ export class OrdersController {
 
   @Put(':id/submit')
   @HttpCode(HttpStatus.OK)
+  @Roles(
+    UserRole.GENERAL_MANAGER,
+    UserRole.OPERATIONS_MANAGER,
+    UserRole.SALES_REP,
+  )
   @ApiOperation({ summary: 'Sales Staff: Submit draft order for Manager review & approval' })
   async submitForApproval(@Param('id') id: string, @CurrentUser('id') userId: string) {
     const data = await this.ordersService.submitForApproval(id, userId);
@@ -97,6 +108,25 @@ export class OrdersController {
     return { success: true, data, message: 'Order approved and finished goods reserved' };
   }
 
+  @Put(':id/adjust-price')
+  @HttpCode(HttpStatus.OK)
+  @Roles(UserRole.GENERAL_MANAGER, UserRole.OPERATIONS_MANAGER)
+  @ApiOperation({ summary: 'Manager: Explicitly adjust a line item unit price before approval/fulfillment' })
+  async adjustPrice(
+    @Param('id') id: string,
+    @Body() body: { lineItemId: string; unitPrice: number; reason?: string },
+    @CurrentUser('id') managerId: string,
+  ) {
+    const data = await this.ordersService.adjustLinePrice(
+      id,
+      body.lineItemId,
+      Number(body.unitPrice),
+      managerId,
+      body.reason,
+    );
+    return { success: true, data, message: 'Order line price explicitly adjusted' };
+  }
+
   @Put(':id/reject')
   @HttpCode(HttpStatus.OK)
   @Roles(UserRole.GENERAL_MANAGER, UserRole.OPERATIONS_MANAGER)
@@ -112,6 +142,12 @@ export class OrdersController {
 
   @Put(':id/cancel')
   @HttpCode(HttpStatus.OK)
+  @Roles(
+    UserRole.GENERAL_MANAGER,
+    UserRole.OPERATIONS_MANAGER,
+    UserRole.SALES_REP,
+    UserRole.CUSTOMER,
+  )
   @ApiOperation({ summary: 'Cancel order and safely release all active inventory reservations' })
   async cancel(
     @Param('id') id: string,

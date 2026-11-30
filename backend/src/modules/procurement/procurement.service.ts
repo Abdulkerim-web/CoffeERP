@@ -1,20 +1,32 @@
-import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
+import { Injectable, NotFoundException, BadRequestException, Optional } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { CreatePurchaseRequestDto } from './dto/create-purchase-request.dto';
 import { PaginationDto, paginate } from '../../common/dto/pagination.dto';
+import { NotificationsService } from '../notifications/notifications.service';
 
 @Injectable()
 export class ProcurementService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() private readonly notificationsService?: NotificationsService,
+  ) {}
 
   async createRequest(dto: CreatePurchaseRequestDto, requestedById: string) {
     const count = await this.prisma.purchaseRequest.count();
     const requestNo = `PR-${new Date().getFullYear()}-${String(count + 1).padStart(3, '0')}`;
     const totalEstimated = dto.quantityKg * dto.estimatedPricePerKg;
-    return this.prisma.purchaseRequest.create({
+    const created = await this.prisma.purchaseRequest.create({
       data: { requestNo, ...dto, totalEstimated, requestedById },
       include: { suppliers: true, coffee_origins: true, users_purchase_requests_requestedByIdTousers: { select: { name: true } } },
     });
+    await this.notificationsService?.notifyManagersActionRequired({
+      type: 'PURCHASE_REQUEST',
+      title: `Purchase Request Created — ${created.requestNo}`,
+      message: `${created.users_purchase_requests_requestedByIdTousers?.name || 'Staff'} created purchase request ${created.requestNo} (${dto.quantityKg} kg ${created.coffee_origins?.name || ''}).`,
+      entityType: 'PURCHASE_REQUEST',
+      entityId: created.id,
+    });
+    return created;
   }
 
   async findAllRequests(query: PaginationDto) {
@@ -68,20 +80,24 @@ export class ProcurementService {
       );
     }
     
-    return this.prisma.purchaseRequest.update({
+    const updated = await this.prisma.purchaseRequest.update({
       where: { id },
       data: { status: 'APPROVED', approvedById, approvedAt: new Date() },
     });
+    await this.notificationsService?.resolveActionableNotifications('PURCHASE_REQUEST', id);
+    return updated;
   }
 
   async rejectRequest(id: string, approvedById: string, reason: string) {
     const req = await this.prisma.purchaseRequest.findUnique({ where: { id } });
     if (!req) throw new NotFoundException('Purchase request not found.');
     if (req.status !== 'PENDING') throw new BadRequestException('Only pending requests can be rejected.');
-    return this.prisma.purchaseRequest.update({
+    const updated = await this.prisma.purchaseRequest.update({
       where: { id },
       data: { status: 'REJECTED', approvedById, approvedAt: new Date(), rejectionReason: reason },
     });
+    await this.notificationsService?.resolveActionableNotifications('PURCHASE_REQUEST', id);
+    return updated;
   }
 
   async createPurchaseOrder(purchaseRequestId: string) {
@@ -109,7 +125,7 @@ export class ProcurementService {
     const finalPricePerKg = req.estimatedPricePerKg; // Already updated by acceptCounterproposal if applicable
     const finalTotalAmount = finalQuantityKg * finalPricePerKg;
     
-    return this.prisma.purchaseOrder.create({
+    const po = await this.prisma.purchaseOrder.create({
       data: {
         orderNo,
         supplierId: req.supplierId,
@@ -120,8 +136,14 @@ export class ProcurementService {
         status: 'SENT',
         sentAt: new Date(),
       },
-      include: { suppliers: true, purchase_requests: true },
+      include: {
+        suppliers: true,
+        purchase_requests: { include: { coffee_origins: true } },
+      },
     });
+
+    await this.notificationsService?.notifyPurchaseOrderCreated(po);
+    return po;
   }
 
   async findAllOrders(query: PaginationDto) {

@@ -1,5 +1,8 @@
 import { Controller, Get, Put, Param, Body, Query, UseGuards } from '@nestjs/common';
+import { UserRole } from '@prisma/client';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
+import { RolesGuard } from '../../common/guards/roles.guard';
+import { Roles } from '../../common/decorators/roles.decorator';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { ApprovalsService } from './approvals.service';
 import { PaginationDto } from '../../common/dto/pagination.dto';
@@ -7,7 +10,8 @@ import { ApiTags, ApiBearerAuth } from '@nestjs/swagger';
 
 @ApiTags('Approvals')
 @ApiBearerAuth('JWT-auth')
-@UseGuards(JwtAuthGuard)
+@UseGuards(JwtAuthGuard, RolesGuard)
+@Roles(UserRole.GENERAL_MANAGER, UserRole.OPERATIONS_MANAGER)
 @Controller({ path: 'approvals', version: '1' })
 export class ApprovalsController {
   constructor(private readonly approvalsService: ApprovalsService) {}

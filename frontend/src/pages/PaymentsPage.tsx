@@ -23,9 +23,15 @@ const tdStyle: React.CSSProperties = {
 };
 
 export default function PaymentsPage() {
-  const [activeTab, setActiveTab] = useState<'receivables' | 'payables' | 'aging' | 'treasury'>('receivables');
+  const [activeTab, setActiveTab] = useState<'overview' | 'receivables' | 'payables' | 'aging' | 'treasury' | 'finance_queue'>('overview');
   const [receivables, setReceivables] = useState<any[]>([]);
   const [payables, setPayables] = useState<any[]>([]);
+  const [supplierPayments, setSupplierPayments] = useState<any[]>([]);
+  const [approvedSubmissions, setApprovedSubmissions] = useState<any[]>([]);
+  const [postTarget, setPostTarget] = useState<any | null>(null);
+  const [postBankId, setPostBankId] = useState('');
+  const [postNotes, setPostNotes] = useState('');
+  const [resendingId, setResendingId] = useState<string | null>(null);
   const [dashboard, setDashboard] = useState<any>(null);
   const [arAging, setArAging] = useState<any>(null);
   const [apAging, setApAging] = useState<any>(null);
@@ -57,6 +63,7 @@ export default function PaymentsPage() {
     method: 'BANK_TRANSFER',
     bankAccountId: '',
     reference: '',
+    paymentDate: new Date().toISOString().split('T')[0],
     notes: '',
   });
 
@@ -71,10 +78,12 @@ export default function PaymentsPage() {
     setLoading(true);
     setErrorMsg(null);
     try {
-      const [rDash, rRec, rPay, rArAging, rApAging, rBanks] = await Promise.all([
+      const [rDash, rRec, rPay, rSupPay, rFinQueue, rArAging, rApAging, rBanks] = await Promise.all([
         api.get('/payments/dashboard').catch(() => ({ data: { data: null } })),
         api.get('/payments?limit=100').catch(() => ({ data: { data: [] } })),
         api.get('/payments/payables/all?limit=100').catch(() => ({ data: { data: [] } })),
+        api.get('/payments/supplier-payments?limit=100').catch(() => ({ data: { data: { data: [] } } })),
+        api.get('/fulfillment/payment-submissions?status=APPROVED_FOR_FINANCE').catch(() => ({ data: { data: [] } })),
         api.get('/payments/aging').catch(() => ({ data: { data: null } })),
         api.get('/payments/payables/aging').catch(() => ({ data: { data: null } })),
         api.get('/banking/accounts').catch(() => ({ data: { data: [] } })),
@@ -87,6 +96,11 @@ export default function PaymentsPage() {
 
       const payList = Array.isArray(rPay.data?.data?.data) ? rPay.data.data.data : Array.isArray(rPay.data?.data) ? rPay.data.data : [];
       setPayables(payList);
+
+      const supPayList = Array.isArray(rSupPay.data?.data?.data) ? rSupPay.data.data.data : Array.isArray(rSupPay.data?.data) ? rSupPay.data.data : [];
+      setSupplierPayments(supPayList);
+
+      setApprovedSubmissions(Array.isArray(rFinQueue.data?.data) ? rFinQueue.data.data : []);
 
       setArAging(rArAging.data?.data || null);
       setApAging(rApAging.data?.data || null);
@@ -164,6 +178,7 @@ export default function PaymentsPage() {
       method: 'BANK_TRANSFER',
       bankAccountId: bankAccounts[0]?.id || '',
       reference: '',
+      paymentDate: new Date().toISOString().split('T')[0],
       notes: '',
     });
     setErrorMsg(null);
@@ -200,6 +215,7 @@ export default function PaymentsPage() {
         method: supplierPaymentForm.method,
         reference: supplierPaymentForm.reference || undefined,
         bankAccountId: supplierPaymentForm.bankAccountId || undefined,
+        paymentDate: supplierPaymentForm.paymentDate || undefined,
         notes: supplierPaymentForm.notes || undefined,
       });
 
@@ -208,6 +224,38 @@ export default function PaymentsPage() {
       loadAll();
     } catch (err: any) {
       setErrorMsg(err?.response?.data?.message ?? 'Failed to execute supplier disbursement');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function resendSupplierNotification(paymentId: string) {
+    setResendingId(paymentId);
+    try {
+      await api.post(`/payments/supplier-payments/${paymentId}/resend-notification`);
+      loadAll();
+    } catch (err: any) {
+      alert(err?.response?.data?.message ?? 'Failed to resend notification');
+    } finally {
+      setResendingId(null);
+    }
+  }
+
+  async function submitFinancePost(e: React.FormEvent) {
+    e.preventDefault();
+    if (!postTarget || !postBankId) return;
+    setSaving(true);
+    setErrorMsg(null);
+    try {
+      await api.post(`/fulfillment/payment-submissions/${postTarget.id}/post`, {
+        bankAccountId: postBankId,
+        notes: postNotes || undefined,
+      });
+      setPostTarget(null);
+      setPostNotes('');
+      loadAll();
+    } catch (err: any) {
+      setErrorMsg(err?.response?.data?.message ?? 'Failed to post payment');
     } finally {
       setSaving(false);
     }
@@ -367,9 +415,11 @@ export default function PaymentsPage() {
       </div>
 
       {/* Tabs Navigation */}
-      <div style={{ display: 'flex', gap: 6, borderBottom: '1px solid var(--border-subtle)', paddingBottom: 4 }}>
+      <div style={{ display: 'flex', gap: 6, borderBottom: '1px solid var(--border-subtle)', paddingBottom: 4, flexWrap: 'wrap' }}>
         {[
+          { key: 'overview', label: '📊 Financial Overview & Valuation' },
           { key: 'receivables', label: '📥 Accounts Receivable (Invoices)', count: receivables.length },
+          { key: 'finance_queue', label: '💰 Finance Posting Queue', count: approvedSubmissions.length },
           { key: 'payables', label: '📤 Accounts Payable (Supplier Obligations)', count: payables.length },
           { key: 'aging', label: '⏳ AR / AP Aging & Overdue Analysis' },
           { key: 'treasury', label: '🏦 Treasury Cash & Bank Accounts', count: bankAccounts.length },
@@ -412,6 +462,104 @@ export default function PaymentsPage() {
           );
         })}
       </div>
+
+      {/* TAB 0: FINANCIAL OVERVIEW & VALUATION */}
+      {activeTab === 'overview' && (
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(360px, 1fr))', gap: 16 }}>
+          <div className="card" style={{ padding: '1.25rem' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
+              <div>
+                <h3 style={{ margin: 0, fontSize: '0.98rem', fontWeight: 800 }}>🏭 Accepted Inventory Valuation</h3>
+                <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 2 }}>
+                  Total: <strong style={{ color: '#10b981' }}>ETB {(dashboard?.inventoryValuation?.totalValueETB || 0).toLocaleString()}</strong> · Green: {(dashboard?.inventoryValuation?.totalGreenKg || 0).toLocaleString()} kg · Roasted: {(dashboard?.inventoryValuation?.totalRoastedKg || 0).toLocaleString()} kg
+                </div>
+              </div>
+              <a href="/inventory" style={{ fontSize: 11, fontWeight: 700, color: '#818cf8' }}>View Lots →</a>
+            </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              {(dashboard?.inventoryValuation?.byOrigin || []).slice(0, 6).map((o: any) => (
+                <div key={o.origin} style={{ display: 'flex', justifyContent: 'space-between', padding: '7px 10px', borderRadius: 8, background: 'rgba(255,255,255,0.025)' }}>
+                  <span style={{ fontWeight: 600 }}>{o.origin} ({o.weightKg.toLocaleString()} kg)</span>
+                  <strong style={{ color: '#f59e0b' }}>ETB {o.valueETB.toLocaleString()}</strong>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div className="card" style={{ padding: '1.25rem' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
+              <div>
+                <h3 style={{ margin: 0, fontSize: '0.98rem', fontWeight: 800 }}>💸 Approved Operating Expenses</h3>
+                <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 2 }}>
+                  Approved: <strong>ETB {(dashboard?.expenses?.totalApproved || 0).toLocaleString()}</strong> · Paid: <strong style={{ color: '#10b981' }}>ETB {(dashboard?.expenses?.totalPaid || 0).toLocaleString()}</strong>
+                </div>
+              </div>
+              <a href="/expenses" style={{ fontSize: 11, fontWeight: 700, color: '#818cf8' }}>Manage Expenses →</a>
+            </div>
+            {(dashboard?.expenses?.byCategory || []).length === 0 ? (
+              <div style={{ padding: '1.5rem', textAlign: 'center', color: 'var(--text-muted)', fontSize: 13 }}>No approved operating expenses recorded yet.</div>
+            ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                {dashboard.expenses.byCategory.map((c: any) => (
+                  <div key={c.category} style={{ display: 'flex', justifyContent: 'space-between', padding: '7px 10px', borderRadius: 8, background: 'rgba(255,255,255,0.025)' }}>
+                    <span style={{ fontWeight: 600 }}>{c.category} ({c.count})</span>
+                    <strong style={{ color: '#f43f5e' }}>ETB {c.totalAmount.toLocaleString()}</strong>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="card" style={{ padding: '1.25rem' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
+              <div>
+                <h3 style={{ margin: 0, fontSize: '0.98rem', fontWeight: 800 }}>📈 Revenue & Collections by Customer</h3>
+                <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 2 }}>
+                  Invoiced: <strong>ETB {(dashboard?.receivables?.totalInvoiced || 0).toLocaleString()}</strong> · Collected: <strong style={{ color: '#10b981' }}>ETB {(dashboard?.receivables?.totalCollected || 0).toLocaleString()}</strong>
+                </div>
+              </div>
+              <button onClick={() => setActiveTab('receivables')} style={{ fontSize: 11, fontWeight: 700, color: '#818cf8', background: 'none' }}>All Invoices →</button>
+            </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              {(dashboard?.revenueByCustomer || []).slice(0, 6).map((c: any) => (
+                <div key={c.customerName} style={{ display: 'flex', justifyContent: 'space-between', padding: '7px 10px', borderRadius: 8, background: 'rgba(255,255,255,0.025)' }}>
+                  <span style={{ fontWeight: 600 }}>{c.customerName}</span>
+                  <span>
+                    <strong style={{ color: '#10b981' }}>ETB {c.collected.toLocaleString()}</strong>
+                    <span style={{ fontSize: 11, color: 'var(--text-muted)' }}> / {c.invoiced.toLocaleString()}</span>
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div className="card" style={{ padding: '1.25rem' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
+              <div>
+                <h3 style={{ margin: 0, fontSize: '0.98rem', fontWeight: 800 }}>🤝 Supplier Purchases & Payables</h3>
+                <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 2 }}>
+                  Recognized Obligations: <strong>ETB {(dashboard?.payables?.totalObligations || 0).toLocaleString()}</strong> · Paid: <strong style={{ color: '#10b981' }}>ETB {(dashboard?.payables?.totalPaid || 0).toLocaleString()}</strong>
+                </div>
+              </div>
+              <button onClick={() => setActiveTab('payables')} style={{ fontSize: 11, fontWeight: 700, color: '#f59e0b', background: 'none' }}>Payables Ledger →</button>
+            </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              {payables.slice(0, 5).map((p: any) => (
+                <div key={p.id} style={{ display: 'flex', justifyContent: 'space-between', padding: '7px 10px', borderRadius: 8, background: 'rgba(255,255,255,0.025)', fontSize: 12 }}>
+                  <div>
+                    <div style={{ fontWeight: 700, color: 'var(--text-1)' }}>{p.suppliers?.name || 'Supplier'}</div>
+                    <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>{p.payableNo} · {p.purchase_orders?.orderNo || 'PO'} · {p.status}</div>
+                  </div>
+                  <div style={{ textAlign: 'right' }}>
+                    <div style={{ fontWeight: 700, color: '#f59e0b' }}>ETB {(p.totalAmount || 0).toLocaleString()}</div>
+                    <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>Bal: ETB {(p.balance || 0).toLocaleString()}</div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* TAB 1: ACCOUNTS RECEIVABLE (CUSTOMER INVOICES & PAYMENTS) */}
       {activeTab === 'receivables' && (
@@ -534,6 +682,97 @@ export default function PaymentsPage() {
                             </button>
                           ) : (
                             <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>✓ Fully Settled</span>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </div>
+          </div>
+
+          {/* Supplier Payment History & Confirmation Status */}
+          <div className="card" style={{ padding: 0, overflow: 'hidden' }}>
+            <div style={{ padding: '14px 18px', borderBottom: '1px solid var(--border-subtle)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <div>
+                <h3 style={{ margin: 0, fontSize: '0.95rem', fontWeight: 800 }}>🧾 Supplier Disbursement History & Confirmation Status</h3>
+                <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 2 }}>
+                  Tracks recorded payments, supplier notification delivery, and supplier portal receipt confirmation / disputes
+                </div>
+              </div>
+              <span style={{ fontSize: 12, color: 'var(--text-muted)', fontWeight: 600 }}>
+                {supplierPayments.length} disbursements
+              </span>
+            </div>
+            <div style={{ overflowX: 'auto' }}>
+              {supplierPayments.length === 0 ? (
+                <div style={{ padding: '2.5rem', textAlign: 'center', color: 'var(--text-muted)', fontSize: 13 }}>
+                  No supplier disbursements recorded yet.
+                </div>
+              ) : (
+                <table style={{ width: '100%', borderCollapse: 'collapse' }}>
+                  <thead>
+                    <tr>
+                      <th style={thStyle}>Payment #</th>
+                      <th style={thStyle}>Payable #</th>
+                      <th style={thStyle}>Supplier</th>
+                      <th style={thStyle}>Amount</th>
+                      <th style={thStyle}>Method / Ref</th>
+                      <th style={thStyle}>Lifecycle Status</th>
+                      <th style={thStyle}>Notification</th>
+                      <th style={thStyle}>Supplier Feedback</th>
+                      <th style={{ ...thStyle, textAlign: 'right' }}>Action</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {supplierPayments.map((sp: any) => (
+                      <tr key={sp.id} style={{ borderBottom: '1px solid rgba(255,255,255,0.04)' }}>
+                        <td style={{ ...tdStyle, fontFamily: 'monospace', fontWeight: 800, color: '#818cf8' }}>{sp.paymentNo}</td>
+                        <td style={{ ...tdStyle, fontFamily: 'monospace' }}>{sp.payables?.payableNo || '—'}</td>
+                        <td style={{ ...tdStyle, fontWeight: 700 }}>{sp.payables?.suppliers?.name || sp.suppliers?.name || 'Supplier'}</td>
+                        <td style={{ ...tdStyle, fontWeight: 800, color: '#10b981' }}>ETB {Number(sp.amount || 0).toLocaleString()}</td>
+                        <td style={{ ...tdStyle, fontSize: '0.75rem' }}>
+                          <div>{sp.method}</div>
+                          <div style={{ color: 'var(--text-muted)' }}>{sp.reference || 'No ref'}</div>
+                        </td>
+                        <td style={tdStyle}>
+                          <Badge status={sp.status || 'RECORDED'} />
+                        </td>
+                        <td style={{ ...tdStyle, fontSize: '0.75rem' }}>
+                          <Badge status={sp.notificationStatus || 'PENDING'} />
+                          {sp.notificationError && (
+                            <div style={{ color: '#f87171', marginTop: 2, maxWidth: 160 }}>{sp.notificationError}</div>
+                          )}
+                        </td>
+                        <td style={{ ...tdStyle, fontSize: '0.75rem', maxWidth: 220 }}>
+                          {sp.disputeReason ? (
+                            <span style={{ color: '#ef4444', fontWeight: 700 }}>Dispute: {sp.disputeReason}</span>
+                          ) : sp.supplierNotes ? (
+                            <span style={{ color: '#10b981' }}>Confirmed: {sp.supplierNotes}</span>
+                          ) : (
+                            <span style={{ color: 'var(--text-muted)' }}>Awaiting supplier response</span>
+                          )}
+                        </td>
+                        <td style={{ ...tdStyle, textAlign: 'right' }}>
+                          {sp.status !== 'SUPPLIER_CONFIRMED' && (
+                            <button
+                              type="button"
+                              disabled={resendingId === sp.id}
+                              onClick={() => resendSupplierNotification(sp.id)}
+                              style={{
+                                padding: '5px 10px',
+                                background: 'rgba(99,102,241,0.14)',
+                                border: '1px solid #6366f1',
+                                borderRadius: 6,
+                                color: '#818cf8',
+                                fontSize: 11,
+                                fontWeight: 700,
+                                cursor: 'pointer',
+                              }}
+                            >
+                              {resendingId === sp.id ? 'Sending...' : '📨 Resend Notification'}
+                            </button>
                           )}
                         </td>
                       </tr>
@@ -677,6 +916,97 @@ export default function PaymentsPage() {
               )}
             </div>
           </div>
+
+          {/* Supplier Payment History & Confirmation Status */}
+          <div className="card" style={{ padding: 0, overflow: 'hidden' }}>
+            <div style={{ padding: '14px 18px', borderBottom: '1px solid var(--border-subtle)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <div>
+                <h3 style={{ margin: 0, fontSize: '0.95rem', fontWeight: 800 }}>🧾 Supplier Disbursement History & Confirmation Status</h3>
+                <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 2 }}>
+                  Tracks recorded payments, supplier notification delivery, and supplier portal receipt confirmation / disputes
+                </div>
+              </div>
+              <span style={{ fontSize: 12, color: 'var(--text-muted)', fontWeight: 600 }}>
+                {supplierPayments.length} disbursements
+              </span>
+            </div>
+            <div style={{ overflowX: 'auto' }}>
+              {supplierPayments.length === 0 ? (
+                <div style={{ padding: '2.5rem', textAlign: 'center', color: 'var(--text-muted)', fontSize: 13 }}>
+                  No supplier disbursements recorded yet.
+                </div>
+              ) : (
+                <table style={{ width: '100%', borderCollapse: 'collapse' }}>
+                  <thead>
+                    <tr>
+                      <th style={thStyle}>Payment #</th>
+                      <th style={thStyle}>Payable #</th>
+                      <th style={thStyle}>Supplier</th>
+                      <th style={thStyle}>Amount</th>
+                      <th style={thStyle}>Method / Ref</th>
+                      <th style={thStyle}>Lifecycle Status</th>
+                      <th style={thStyle}>Notification</th>
+                      <th style={thStyle}>Supplier Feedback</th>
+                      <th style={{ ...thStyle, textAlign: 'right' }}>Action</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {supplierPayments.map((sp: any) => (
+                      <tr key={sp.id} style={{ borderBottom: '1px solid rgba(255,255,255,0.04)' }}>
+                        <td style={{ ...tdStyle, fontFamily: 'monospace', fontWeight: 800, color: '#818cf8' }}>{sp.paymentNo}</td>
+                        <td style={{ ...tdStyle, fontFamily: 'monospace' }}>{sp.payables?.payableNo || '—'}</td>
+                        <td style={{ ...tdStyle, fontWeight: 700 }}>{sp.payables?.suppliers?.name || sp.suppliers?.name || 'Supplier'}</td>
+                        <td style={{ ...tdStyle, fontWeight: 800, color: '#10b981' }}>ETB {Number(sp.amount || 0).toLocaleString()}</td>
+                        <td style={{ ...tdStyle, fontSize: '0.75rem' }}>
+                          <div>{sp.method}</div>
+                          <div style={{ color: 'var(--text-muted)' }}>{sp.reference || 'No ref'}</div>
+                        </td>
+                        <td style={tdStyle}>
+                          <Badge status={sp.status || 'RECORDED'} />
+                        </td>
+                        <td style={{ ...tdStyle, fontSize: '0.75rem' }}>
+                          <Badge status={sp.notificationStatus || 'PENDING'} />
+                          {sp.notificationError && (
+                            <div style={{ color: '#f87171', marginTop: 2, maxWidth: 160 }}>{sp.notificationError}</div>
+                          )}
+                        </td>
+                        <td style={{ ...tdStyle, fontSize: '0.75rem', maxWidth: 220 }}>
+                          {sp.disputeReason ? (
+                            <span style={{ color: '#ef4444', fontWeight: 700 }}>Dispute: {sp.disputeReason}</span>
+                          ) : sp.supplierNotes ? (
+                            <span style={{ color: '#10b981' }}>Confirmed: {sp.supplierNotes}</span>
+                          ) : (
+                            <span style={{ color: 'var(--text-muted)' }}>Awaiting supplier response</span>
+                          )}
+                        </td>
+                        <td style={{ ...tdStyle, textAlign: 'right' }}>
+                          {sp.status !== 'SUPPLIER_CONFIRMED' && (
+                            <button
+                              type="button"
+                              disabled={resendingId === sp.id}
+                              onClick={() => resendSupplierNotification(sp.id)}
+                              style={{
+                                padding: '5px 10px',
+                                background: 'rgba(99,102,241,0.14)',
+                                border: '1px solid #6366f1',
+                                borderRadius: 6,
+                                color: '#818cf8',
+                                fontSize: 11,
+                                fontWeight: 700,
+                                cursor: 'pointer',
+                              }}
+                            >
+                              {resendingId === sp.id ? 'Sending...' : '📨 Resend Notification'}
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </div>
+          </div>
         </div>
       )}
 
@@ -801,7 +1131,7 @@ export default function PaymentsPage() {
                 value={customerPaymentForm.method}
                 onChange={(e) => setCustomerPaymentForm((p) => ({ ...p, method: e.target.value }))}
               >
-                <option value="BANK_TRANSFER">Bank Transfer (CBE / Dashen / Awash)</option>
+                <option value="BANK_TRANSFER">Bank Transfer</option>
                 <option value="CHECK">Commercial Bank Check</option>
                 <option value="DEPOSIT_SLIP">Bank Deposit Slip</option>
                 <option value="TELEBIRR">Telebirr / Mobile Money</option>
@@ -911,22 +1241,151 @@ export default function PaymentsPage() {
                 className="modal-input"
                 value={supplierPaymentForm.reference}
                 onChange={(e) => setSupplierPaymentForm((p) => ({ ...p, reference: e.target.value }))}
-                placeholder="e.g. DASHEN-TX-776655"
+                placeholder="e.g. CBE-TX-776655"
               />
             </div>
           </div>
 
-          <div className="modal-field">
-            <label className="modal-label">Disbursement Notes</label>
-            <input
-              className="modal-input"
-              value={supplierPaymentForm.notes}
-              onChange={(e) => setSupplierPaymentForm((p) => ({ ...p, notes: e.target.value }))}
-              placeholder="e.g. Paid per Storekeeper accepted GRN-2026-0045"
-            />
+          <div className="modal-row">
+            <div className="modal-field">
+              <label className="modal-label">Payment Date *</label>
+              <input
+                className="modal-input"
+                type="date"
+                required
+                value={supplierPaymentForm.paymentDate}
+                onChange={(e) => setSupplierPaymentForm((p) => ({ ...p, paymentDate: e.target.value }))}
+              />
+            </div>
+            <div className="modal-field">
+              <label className="modal-label">Disbursement Notes</label>
+              <input
+                className="modal-input"
+                value={supplierPaymentForm.notes}
+                onChange={(e) => setSupplierPaymentForm((p) => ({ ...p, notes: e.target.value }))}
+                placeholder="e.g. Paid per Storekeeper accepted GRN-2026-0045"
+              />
+            </div>
           </div>
 
           <SubmitBtn loading={saving} label="Execute Disbursement & Debit Bank" onCancel={() => { setOpenSupplierModal(false); setSelectedPayable(null); }} />
+        </form>
+      </Modal>
+
+      {/* TAB: FINANCE POSTING QUEUE */}
+      {activeTab === 'finance_queue' && (
+        <div className="card" style={{ padding: 0, overflow: 'hidden' }}>
+          <div style={{ padding: '14px 18px', borderBottom: '1px solid var(--border-subtle)' }}>
+            <h3 style={{ margin: 0, fontSize: '0.98rem', fontWeight: 800 }}>💰 Manager-Approved Customer Payments Ready for Financial Posting</h3>
+            <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 2 }}>
+              Select the receiving company bank/cash account to atomically credit treasury, reduce AR balance, and complete the order
+            </div>
+          </div>
+          <div style={{ overflowX: 'auto' }}>
+            {approvedSubmissions.length === 0 ? (
+              <div style={{ padding: '3rem', textAlign: 'center', color: 'var(--text-muted)' }}>
+                No Manager-approved customer payment submissions awaiting Finance posting.
+              </div>
+            ) : (
+              <table style={{ width: '100%', borderCollapse: 'collapse' }}>
+                <thead>
+                  <tr>
+                    <th style={thStyle}>Submission #</th>
+                    <th style={thStyle}>Customer &amp; Order</th>
+                    <th style={thStyle}>Invoice / AR Balance</th>
+                    <th style={thStyle}>Approved Amount</th>
+                    <th style={thStyle}>Method / Ref</th>
+                    <th style={thStyle}>Manager Approval</th>
+                    <th style={{ ...thStyle, textAlign: 'right' }}>Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {approvedSubmissions.map((s) => (
+                    <tr key={s.id} style={{ borderBottom: '1px solid rgba(255,255,255,0.04)' }}>
+                      <td style={{ ...tdStyle, fontFamily: 'monospace', fontWeight: 800, color: '#818cf8' }}>{s.submissionNo}</td>
+                      <td style={tdStyle}>
+                        <div style={{ fontWeight: 700 }}>{s.customer?.name}</div>
+                        <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>{s.order?.orderNo}</div>
+                      </td>
+                      <td style={tdStyle}>
+                        <div>{s.receivable?.invoiceNo || '—'}</div>
+                        <div style={{ fontSize: 11, color: '#f59e0b' }}>Bal: ETB {Number(s.receivable?.balance ?? 0).toLocaleString()}</div>
+                      </td>
+                      <td style={{ ...tdStyle, fontWeight: 800, color: '#10b981' }}>ETB {Number(s.submittedAmount).toLocaleString()}</td>
+                      <td style={{ ...tdStyle, fontSize: 12 }}>
+                        <div>{s.paymentMethod}</div>
+                        <div style={{ color: 'var(--text-muted)' }}>{s.bankReference || '—'}</div>
+                      </td>
+                      <td style={{ ...tdStyle, fontSize: 12 }}>
+                        <div>{s.reviewed_by?.name || 'Manager'}</div>
+                        <div style={{ color: 'var(--text-muted)' }}>{s.reviewedAt ? new Date(s.reviewedAt).toLocaleDateString() : ''}</div>
+                      </td>
+                      <td style={{ ...tdStyle, textAlign: 'right' }}>
+                        {s.receivable?.status === 'PAID' && Number(s.receivable?.balance ?? 0) <= 0.01 ? (
+                          <button
+                            onClick={async () => {
+                              try {
+                                await api.post(`/fulfillment/payment-submissions/${s.id}/reconcile`);
+                                loadAll();
+                              } catch (err: any) {
+                                alert(err?.response?.data?.message ?? 'Reconciliation failed');
+                              }
+                            }}
+                            style={{ padding: '6px 12px', borderRadius: 6, border: '1px solid #f59e0b', background: 'rgba(245,158,11,0.15)', color: '#fbbf24', fontWeight: 700, fontSize: 12, cursor: 'pointer' }}
+                          >
+                            🔄 Reconcile (Already Paid)
+                          </button>
+                        ) : (
+                          <button
+                            onClick={() => {
+                              setPostTarget(s);
+                              setPostBankId(bankAccounts[0]?.id || '');
+                              setPostNotes('');
+                              setErrorMsg(null);
+                            }}
+                            style={{ padding: '6px 12px', borderRadius: 6, border: '1px solid #10b981', background: 'rgba(16,185,129,0.15)', color: '#34d399', fontWeight: 700, fontSize: 12, cursor: 'pointer' }}
+                          >
+                            💰 Select Account &amp; Post
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* MODAL 3: FINANCE POSTING */}
+      <Modal open={!!postTarget} onClose={() => setPostTarget(null)} title={`Post Payment to Ledger: ${postTarget?.submissionNo || ''}`} icon="💰" width={580}>
+        <form onSubmit={submitFinancePost} style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+          {errorMsg && <div style={{ color: '#fca5a5', fontSize: 13 }}>⚠️ {errorMsg}</div>}
+          <div style={{ padding: 12, borderRadius: 8, background: 'rgba(255,255,255,0.03)', fontSize: 13, display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+            <div>Customer: <strong>{postTarget?.customer?.name}</strong></div>
+            <div>Order / Invoice: <strong>{postTarget?.order?.orderNo} / {postTarget?.receivable?.invoiceNo}</strong></div>
+            <div>Approved Amount: <strong style={{ color: '#10b981' }}>ETB {Number(postTarget?.submittedAmount || 0).toLocaleString()}</strong></div>
+            <div>AR Balance: <strong style={{ color: '#f59e0b' }}>ETB {Number(postTarget?.receivable?.balance || 0).toLocaleString()}</strong></div>
+          </div>
+          {postTarget?.receiptUrl && (
+            <div style={{ fontSize: 12 }}>
+              <a href={postTarget.receiptUrl} target="_blank" rel="noreferrer" style={{ color: '#818cf8', fontWeight: 700 }}>📄 View Verified Customer Receipt</a>
+            </div>
+          )}
+          <div className="modal-field">
+            <label className="modal-label">Receiving Company Bank / Cash Account *</label>
+            <select className="modal-input modal-select" required value={postBankId} onChange={(e) => setPostBankId(e.target.value)}>
+              {bankAccounts.map((b) => (
+                <option key={b.id} value={b.id}>{b.bankName} - {b.accountName} (Balance: ETB {b.balance.toLocaleString()})</option>
+              ))}
+            </select>
+          </div>
+          <div className="modal-field">
+            <label className="modal-label">Finance Posting Notes</label>
+            <input className="modal-input" value={postNotes} onChange={(e) => setPostNotes(e.target.value)} placeholder="Verified against bank statement..." />
+          </div>
+          <SubmitBtn loading={saving} label="Post Financial Transaction & Credit Account" onCancel={() => setPostTarget(null)} />
         </form>
       </Modal>
     </div>

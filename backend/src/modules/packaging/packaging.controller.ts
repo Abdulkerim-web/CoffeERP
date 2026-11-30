@@ -1,17 +1,25 @@
 import { Controller, Get, Post, Put, Body, Param, Query, UseGuards, HttpCode, HttpStatus } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
+import { UserRole, RoastLevel } from '@prisma/client';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
+import { RolesGuard } from '../../common/guards/roles.guard';
+import { Roles } from '../../common/decorators/roles.decorator';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { PaginationDto } from '../../common/dto/pagination.dto';
 import { PackagingService } from './packaging.service';
 import { CreatePackagingJobDto } from './dto/create-packaging-job.dto';
 import { CompletePackagingJobDto } from './dto/complete-packaging-job.dto';
 import { ReplenishMaterialDto } from './dto/replenish-material.dto';
-import { RoastLevel } from '@prisma/client';
 
 @ApiTags('Packaging')
 @ApiBearerAuth('JWT-auth')
-@UseGuards(JwtAuthGuard)
+@UseGuards(JwtAuthGuard, RolesGuard)
+@Roles(
+  UserRole.STORE_KEEPER,
+  UserRole.INVENTORY_MANAGER,
+  UserRole.GENERAL_MANAGER,
+  UserRole.OPERATIONS_MANAGER,
+)
 @Controller({ path: 'packaging', version: '1' })
 export class PackagingController {
   constructor(private readonly svc: PackagingService) {}
@@ -38,7 +46,8 @@ export class PackagingController {
   }
 
   @Post('materials/:id/replenish')
-  @ApiOperation({ summary: 'Replenish packaging material stock' })
+  @Roles(UserRole.STORE_KEEPER)
+  @ApiOperation({ summary: 'Replenish packaging material stock (Storekeeper only)' })
   async replenishMaterial(
     @Param('id') id: string,
     @Body() dto: ReplenishMaterialDto,
@@ -81,7 +90,8 @@ export class PackagingController {
   }
 
   @Post()
-  @ApiOperation({ summary: 'Create and schedule packaging job with atomic bulk coffee reservation' })
+  @Roles(UserRole.STORE_KEEPER)
+  @ApiOperation({ summary: 'Create and schedule packaging job with atomic bulk coffee reservation (Storekeeper only)' })
   async create(
     @Body() dto: CreatePackagingJobDto,
     @CurrentUser('id') userId: string,
@@ -90,8 +100,20 @@ export class PackagingController {
     return { success: true, data, message: 'Packaging job scheduled and bulk coffee reserved successfully' };
   }
 
+  @Post(':id/assign-lots')
+  @Roles(UserRole.STORE_KEEPER)
+  @ApiOperation({ summary: 'Assign and reserve bulk coffee lots to an existing PENDING packaging job (Storekeeper only)' })
+  async assignLots(
+    @Param('id') id: string,
+    @Body('lots') lots: { lotId: string; quantityKg: number }[],
+  ) {
+    const data = await this.svc.assignLotsToJob(id, lots);
+    return { success: true, data, message: 'Bulk coffee lots assigned to packaging job' };
+  }
+
   @Post(':id/start')
-  @ApiOperation({ summary: 'Start a packaging job (transition to IN_PROGRESS)' })
+  @Roles(UserRole.STORE_KEEPER)
+  @ApiOperation({ summary: 'Start a packaging job (transition to IN_PROGRESS, Storekeeper only)' })
   async startJob(
     @Param('id') id: string,
     @Body('notes') notes?: string,
@@ -101,18 +123,21 @@ export class PackagingController {
   }
 
   @Put(':id/complete')
+  @Roles(UserRole.STORE_KEEPER)
   @HttpCode(HttpStatus.OK)
-  @ApiOperation({ summary: 'Complete packaging job: deduct bulk coffee & materials, record loss/yield, and register finished goods lot' })
+  @ApiOperation({ summary: 'Complete packaging job (Storekeeper only)' })
   async complete(
     @Param('id') id: string,
     @Body() dto: CompletePackagingJobDto,
+    @CurrentUser('id') userId: string,
   ) {
-    const data = await this.svc.complete(id, dto);
+    const data = await this.svc.complete(id, dto, userId);
     return { success: true, data, message: 'Packaging job completed and finished goods lot registered' };
   }
 
   @Post(':id/cancel')
-  @ApiOperation({ summary: 'Cancel packaging job and release reserved bulk coffee inventory' })
+  @Roles(UserRole.STORE_KEEPER)
+  @ApiOperation({ summary: 'Cancel packaging job and release reserved bulk coffee inventory (Storekeeper only)' })
   async cancel(
     @Param('id') id: string,
   ) {

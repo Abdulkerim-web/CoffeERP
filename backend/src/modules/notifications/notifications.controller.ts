@@ -1,25 +1,36 @@
 import { Controller, Get, Put, Param, Query, UseGuards, Delete } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
+import { IsOptional, IsString } from 'class-validator';
 import { NotificationsService } from './notifications.service';
 import { PaginationDto } from '../../common/dto/pagination.dto';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
+import { SkipCustomerBlock } from '../../common/decorators/skip-customer-block.decorator';
+
+class NotificationQueryDto extends PaginationDto {
+  @IsOptional() @IsString() type?: string;
+  @IsOptional() @IsString() isRead?: string;
+  @IsOptional() @IsString() priority?: string;
+  @IsOptional() @IsString() actionRequired?: string;
+  @IsOptional() @IsString() category?: string;
+  @IsOptional() @IsString() search?: string;
+}
 
 @ApiTags('Notifications')
 @ApiBearerAuth('JWT-auth')
 @UseGuards(JwtAuthGuard)
+@SkipCustomerBlock()
 @Controller({ path: 'notifications', version: '1' })
 export class NotificationsController {
   constructor(private readonly notificationsService: NotificationsService) {}
 
   @Get()
-  @ApiOperation({ summary: 'Get my notifications with optional type filter' })
+  @ApiOperation({ summary: 'Get my notifications with optional filters' })
   async findMine(
     @CurrentUser('id') userId: string,
-    @Query() query: PaginationDto,
-    @Query('type') type?: string,
+    @Query() query: NotificationQueryDto,
   ) {
-    return this.notificationsService.findMyNotifications(userId, { ...query, type });
+    return this.notificationsService.findMyNotifications(userId, query);
   }
 
   @Get('count')
@@ -41,6 +52,13 @@ export class NotificationsController {
   async markRead(@Param('id') id: string, @CurrentUser('id') userId: string) {
     const data = await this.notificationsService.markRead(id, userId);
     return { success: true, data, message: 'Notification marked as read' };
+  }
+
+  @Put(':id/unread')
+  @ApiOperation({ summary: 'Mark a notification as unread' })
+  async markUnread(@Param('id') id: string, @CurrentUser('id') userId: string) {
+    const data = await this.notificationsService.markUnread(id, userId);
+    return { success: true, data, message: 'Notification marked as unread' };
   }
 
   @Put('read-all')

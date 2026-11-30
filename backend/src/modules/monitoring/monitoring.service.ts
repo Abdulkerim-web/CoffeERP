@@ -52,26 +52,16 @@ export class MonitoringService implements OnModuleInit {
   }
 
   /**
-   * Collect current system metrics
+   * Collect current system metrics (sequentially to avoid exhausting the DB connection pool)
    */
   private async collectSystemMetrics(): Promise<SystemMetrics> {
-    const [
-      apiResponseTime,
-      errorRate,
-      activeUsers,
-      dbConnections,
-      dbQueryTime,
-      cacheHitRate,
-      rps,
-    ] = await Promise.all([
-      this.getAverageApiResponseTime(),
-      this.getErrorRate(),
-      this.getActiveUserCount(),
-      this.getDatabaseConnections(),
-      this.getAverageDatabaseQueryTime(),
-      this.getCacheHitRate(),
-      this.getRequestsPerSecond(),
-    ]);
+    const apiResponseTime = await this.getAverageApiResponseTime();
+    const errorRate = await this.getErrorRate();
+    const activeUsers = await this.getActiveUserCount();
+    const dbConnections = await this.getDatabaseConnections();
+    const dbQueryTime = await this.getAverageDatabaseQueryTime();
+    const cacheHitRate = await this.getCacheHitRate();
+    const rps = await this.getRequestsPerSecond();
 
     const memoryUsage = process.memoryUsage().heapUsed / 1024 / 1024; // MB
     const cpuUsage = process.cpuUsage().user / 1000000; // seconds

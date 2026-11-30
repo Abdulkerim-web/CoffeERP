@@ -114,6 +114,8 @@ model BankAccount {
   payment_transactions PaymentTransaction[]
   supplier_payments    SupplierPayment[]
   expense_records      ExpenseRecord[]
+  material_purchases   MaterialPurchase[]
+  customer_payment_submissions CustomerPaymentSubmission[]
 
   @@map("bank_accounts")
 }
@@ -144,6 +146,10 @@ model CoffeeOrigin {
   region                String
   description           String?
   isActive              Boolean              @default(true)
+  isPortalVisible       Boolean              @default(false)
+  portalDisplayName     String?
+  isPreferredReserve    Boolean              @default(false)
+  reserveTargetKg       Float                @default(0)
   createdAt             DateTime             @default(now())
   updatedAt             DateTime             @updatedAt
   cupping_sessions      CuppingSession[]
@@ -155,7 +161,10 @@ model CoffeeOrigin {
   grinding_jobs         GrindingJob[]
   packing_jobs          PackingJob[]
   reserve_stock_targets ReserveStockTarget[]
-  receiving_records     ReceivingRecord[]
+  receiving_records        ReceivingRecord[]
+  portal_price_lists       PortalPriceList[]
+  green_coffee_handovers   GreenCoffeeHandover[]
+  roasted_coffee_handovers RoastedCoffeeHandover[]
 
   @@map("coffee_origins")
 }
@@ -262,6 +271,8 @@ model CustomerReceivable {
   customers            Customer             @relation(fields: [customerId], references: [id])
   orders               Order                @relation(fields: [orderId], references: [id])
   payment_transactions PaymentTransaction[]
+  sales_commissions    SalesCommission[]
+  payment_submissions  CustomerPaymentSubmission[]
 
   @@map("customer_receivables")
 }
@@ -294,15 +305,25 @@ model Customer {
   contactPerson        String?
   creditStatus         String               @default("GOOD_STANDING")
   isActive             Boolean              @default(true)
+  portalIsActive       Boolean              @default(false)
+  salesRepresentativeId String?             @map("sales_representative_id")
   notes                String?
   createdAt            DateTime             @default(now())
   updatedAt            DateTime             @updatedAt
+  sales_representative SalesRepresentative? @relation(fields: [salesRepresentativeId], references: [id], onDelete: SetNull)
   customer_branches    CustomerBranch[]
   customer_receivables CustomerReceivable[]
   customer_sales_reps  CustomerSalesRep[]
   orders               Order[]
   payment_transactions PaymentTransaction[]
+  portal_users         User[]               @relation("CustomerPortalUsers")
+  order_feedback       OrderFeedback[]
+  registration_applications CustomerRegistrationApplication[]
+  sales_commissions    SalesCommission[]
+  attribution_audits   CustomerAttributionAudit[]
+  payment_submissions  CustomerPaymentSubmission[]
 
+  @@index([salesRepresentativeId])
   @@map("customers")
 }
 
@@ -329,6 +350,30 @@ model DeliveryRecord {
   users_delivery_records_driverIdTousers     User?          @relation("delivery_records_driverIdTousers", fields: [driverId], references: [id])
   orders                                     Order          @relation(fields: [orderId], references: [id])
   users_delivery_records_verifiedByIdTousers User?          @relation("delivery_records_verifiedByIdTousers", fields: [verifiedById], references: [id])
+
+  fulfillmentId              String?                   @unique
+  fulfillment                OrderFulfillment?         @relation(fields: [fulfillmentId], references: [id])
+  declaredWeightKg           Float?
+  driverReceivedWeightKg     Float?
+  handoverStatus             HandoverStatus?           @default(PENDING)
+  handoverConfirmedAt        DateTime?
+  handoverNotes              String?
+  handoverPhotoUrl           String?
+  podSignatureData           String?
+  podDocumentUrl             String?
+  podNotes                   String?
+  deliveredQtyKg             Float?
+  podSubmittedAt             DateTime?
+  customerAcceptanceStatus   CustomerAcceptanceStatus? @default(PENDING)
+  customerAcceptedAt         DateTime?
+  customerAcceptedById       String?
+  customer_accepted_by       User?                     @relation("DeliveryCustomerAcceptedBy", fields: [customerAcceptedById], references: [id])
+  customerAcceptedQtyKg      Float?
+  customerAcceptanceNotes    String?
+  customerProblemCategory    String?
+  customerProblemDetails     String?
+  customerProblemPhotoUrl    String?
+  handover_discrepancies     HandoverDiscrepancy[]
 
   @@map("delivery_records")
 }
@@ -403,6 +448,9 @@ model InventoryLot {
   processingMethod                                                            ProcessingMethod?
   moisturePercent                                                             Float?
   isActive                                                                    Boolean                @default(true)
+  isReserveStock                                                              Boolean                @default(false)
+  reserveAllocatedKg                                                          Float                  @default(0)
+  custodyStatus                                                               RoastedCustodyStatus?
   notes                                                                       String?
   createdAt                                                                   DateTime               @default(now())
   updatedAt                                                                   DateTime               @updatedAt
@@ -428,6 +476,8 @@ model InventoryLot {
   grinding_job_lots                                                           GrindingJobLot[]
   packing_output                                                              PackingJob?            @relation("packing_job_output_lot")
   packing_job_lots                                                            PackingJobLot[]
+  green_coffee_handover_lots                                                  GreenCoffeeHandoverLot[]
+  roasted_coffee_handovers                                                    RoastedCoffeeHandover[]
 
   @@map("inventory_lots")
 }
@@ -564,18 +614,24 @@ model MaintenanceSchedule {
 }
 
 model Notification {
-  id         String           @id @default(uuid())
-  userId     String
-  type       NotificationType
-  title      String
-  message    String
-  entityType String?
-  entityId   String?
-  isRead     Boolean          @default(false)
-  readAt     DateTime?
-  createdAt  DateTime         @default(now())
-  users      User             @relation(fields: [userId], references: [id])
+  id             String           @id @default(uuid())
+  userId         String
+  type           NotificationType
+  priority       String           @default("MEDIUM")
+  actionRequired Boolean          @default(false)
+  category       String?
+  dedupeKey      String?
+  title          String
+  message        String
+  entityType     String?
+  entityId       String?
+  isRead         Boolean          @default(false)
+  readAt         DateTime?
+  createdAt      DateTime         @default(now())
+  users          User             @relation(fields: [userId], references: [id])
 
+  @@index([userId, isRead, createdAt])
+  @@index([userId, dedupeKey])
   @@map("notifications")
 }
 
@@ -587,15 +643,19 @@ model OrderLineItem {
   packageSizeId       String
   productForm         String?          @default("WHOLE_BEAN")
   packagingMaterialId String?
-  quantity            Int
-  weightKg            Float
-  unitPrice           Float
-  lineTotal           Float
+  quantity             Int
+  weightKg             Float
+  reservedFromStockKg  Float            @default(0)
+  productionRequiredKg Float            @default(0)
+  producedQtyKg        Float            @default(0)
+  unitPrice            Float
+  lineTotal            Float
   createdAt           DateTime         @default(now())
   orders              Order            @relation(fields: [orderId], references: [id], onDelete: Cascade)
   coffee_origins      CoffeeOrigin     @relation(fields: [originId], references: [id])
   package_sizes       PackageSize      @relation(fields: [packageSizeId], references: [id])
   packing_materials   PackingMaterial? @relation(fields: [packagingMaterialId], references: [id])
+  green_handovers     GreenCoffeeHandover[]
 
   @@map("order_line_items")
 }
@@ -625,6 +685,10 @@ model Order {
   notes                             String?
   cancellationReason                String?
   cancelledAt                       DateTime?
+  fulfillmentType                   String                 @default("DELIVERY")
+  isUrgent                          Boolean                @default(false)
+  priority                          String                 @default("NORMAL")
+  requiresProduction                Boolean                @default(false)
   createdAt                         DateTime               @default(now())
   updatedAt                         DateTime               @updatedAt
   customer_receivables              CustomerReceivable?
@@ -639,6 +703,11 @@ model Order {
   customers                         Customer               @relation(fields: [customerId], references: [id])
   packing_jobs                      PackingJob[]
   roasting_jobs                     RoastingJob[]
+  order_feedback                    OrderFeedback?
+  fulfillment                       OrderFulfillment?
+  payment_submissions               CustomerPaymentSubmission[]
+  green_coffee_handovers            GreenCoffeeHandover[]
+  roasted_coffee_handovers          RoastedCoffeeHandover[]
 
   @@map("orders")
 }
@@ -739,6 +808,7 @@ model PackingMaterial {
   packing_jobs            PackingJob[]           @relation("packing_job_material")
   inventory_lots          InventoryLot[]
   order_line_items        OrderLineItem[]
+  general_materials       GeneralMaterial[]
 
   @@map("packing_materials")
 }
@@ -760,6 +830,8 @@ model PaymentTransaction {
   customers            Customer           @relation(fields: [customerId], references: [id])
   customer_receivables CustomerReceivable @relation(fields: [receivableId], references: [id])
   users                User               @relation(fields: [recordedById], references: [id])
+  sales_commission     SalesCommission?
+  payment_submission   CustomerPaymentSubmission?
 
   @@map("payment_transactions")
 }
@@ -1018,32 +1090,40 @@ model RoastingBatch {
   packing_jobs    PackingJob[]
   roasting_jobs   RoastingJob   @relation(fields: [roastingJobId], references: [id])
   output_lot      InventoryLot? @relation("roasting_batch_output_lot", fields: [outputLotId], references: [id])
+  roasted_handover RoastedCoffeeHandover?
 
   @@map("roasting_batches")
 }
 
 model RoastingJob {
-  id                String           @id @default(uuid())
-  jobNo             String           @unique
+  id                String               @id @default(uuid())
+  jobNo             String               @unique
   orderId           String?
+  greenHandoverId   String?              @unique
   originId          String
   lotId             String
   machineId         String?
   assignedRoasterId String?
   roastLevel        RoastLevel
   targetWeightKg    Float
+  customerTargetKg  Float                @default(0)
+  reserveTargetKg   Float                @default(0)
+  customerProducedKg Float               @default(0)
+  reserveProducedKg Float                @default(0)
   scheduledAt       DateTime?
-  status            String           @default("SCHEDULED")
+  status            String               @default("SCHEDULED")
   notes             String?
-  createdAt         DateTime         @default(now())
-  updatedAt         DateTime         @updatedAt
+  createdAt         DateTime             @default(now())
+  updatedAt         DateTime             @updatedAt
   roasting_batches  RoastingBatch[]
   roasting_job_lots RoastingJobLot[]
-  users             User?            @relation(fields: [assignedRoasterId], references: [id])
-  inventory_lots    InventoryLot     @relation(fields: [lotId], references: [id])
-  machines          Machine?         @relation(fields: [machineId], references: [id])
-  orders            Order?           @relation(fields: [orderId], references: [id])
-  coffee_origins    CoffeeOrigin     @relation(fields: [originId], references: [id])
+  users             User?                @relation(fields: [assignedRoasterId], references: [id])
+  inventory_lots    InventoryLot         @relation(fields: [lotId], references: [id])
+  machines          Machine?             @relation(fields: [machineId], references: [id])
+  orders            Order?               @relation(fields: [orderId], references: [id])
+  coffee_origins           CoffeeOrigin             @relation(fields: [originId], references: [id])
+  green_handover           GreenCoffeeHandover?     @relation(fields: [greenHandoverId], references: [id])
+  roasted_coffee_handovers RoastedCoffeeHandover[]
 
   @@map("roasting_jobs")
 }
@@ -1142,6 +1222,7 @@ model Supplier {
   evaluations       SupplierEvaluation[]
   supplier_payables SupplierPayable[]
   supplier_payments SupplierPayment[]
+  material_purchases MaterialPurchase[]
   user              User?             @relation("SupplierUser", fields: [userId], references: [id])
 
   @@map("suppliers")
@@ -1250,8 +1331,75 @@ model User {
   supplier                                                 Supplier?            @relation("SupplierUser")
   supplier_evaluations                                     SupplierEvaluation[]
   supplier_payments                                        SupplierPayment[]
+  portal_customer_id                                       String?
+  portal_customer                                          Customer?            @relation("CustomerPortalUsers", fields: [portal_customer_id], references: [id], onDelete: SetNull)
+  reviewed_registrations                                   CustomerRegistrationApplication[] @relation("RegistrationReviewedBy")
+  portal_registration_application                          CustomerRegistrationApplication?  @relation("RegistrationUser")
+  created_sales_reps                                       SalesRepresentative[]             @relation("SalesRepCreatedBy")
+  sales_representative                                     SalesRepresentative?              @relation("SalesRepUser")
+  reversed_commissions                                     SalesCommission[]                 @relation("CommissionReversedBy")
+  recorded_commission_payments                             SalesCommissionPayment[]          @relation("CommissionPaymentRecordedBy")
+  customer_attribution_corrections                         CustomerAttributionAudit[]        @relation("AttributionCorrectedBy")
+  material_purchases_submitted                             MaterialPurchase[]                @relation("MaterialPurchaseSubmittedBy")
+  material_purchases_approved                              MaterialPurchase[]                @relation("MaterialPurchaseApprovedBy")
+  material_stock_movements                                 MaterialStockMovement[]
+  fulfillments_prepared                                    OrderFulfillment[]                @relation("FulfillmentStorekeeper")
+  fulfillments_reviewed                                    OrderFulfillment[]                @relation("FulfillmentReviewer")
+  fulfillment_revisions                                    FulfillmentRevision[]
+  deliveries_customer_accepted                             DeliveryRecord[]                  @relation("DeliveryCustomerAcceptedBy")
+  handover_discrepancies_reported                          HandoverDiscrepancy[]             @relation("DiscrepancyReportedBy")
+  handover_discrepancies_resolved                          HandoverDiscrepancy[]             @relation("DiscrepancyResolvedBy")
+  payment_submissions_reviewed                             CustomerPaymentSubmission[]       @relation("PaymentSubmissionReviewedBy")
+  payment_submissions_posted                               CustomerPaymentSubmission[]       @relation("PaymentSubmissionPostedBy")
+  green_handovers_dispatched                               GreenCoffeeHandover[]             @relation("GreenHandoverStorekeeper")
+  green_handovers_received                                 GreenCoffeeHandover[]             @relation("GreenHandoverRoaster")
+  green_handovers_resolved                                 GreenCoffeeHandover[]             @relation("GreenHandoverResolvedBy")
+  green_handovers_returned                                 GreenCoffeeHandover[]             @relation("GreenHandoverReturnedBy")
+  green_handovers_resubmitted                              GreenCoffeeHandover[]             @relation("GreenHandoverResubmittedBy")
+  roasted_handovers_sent                                   RoastedCoffeeHandover[]           @relation("RoastedHandoverRoaster")
+  roasted_handovers_received                               RoastedCoffeeHandover[]           @relation("RoastedHandoverStorekeeper")
+  roasted_handovers_returned                               RoastedCoffeeHandover[]           @relation("RoastedHandoverReturnedBy")
+  roasted_handovers_resubmitted                            RoastedCoffeeHandover[]           @relation("RoastedHandoverResubmittedBy")
 
   @@map("users")
+}
+
+model CustomerRegistrationApplication {
+  id              String             @id @default(uuid())
+  referenceNo     String             @unique
+  status          RegistrationStatus @default(PENDING)
+  statusToken     String             @unique @default(uuid())
+  businessName    String
+  businessType    String
+  tinNumber       String?
+  address         String
+  city            String
+  contactName     String
+  email           String
+  phone           String
+  alternatePhone  String?
+  passwordHash    String
+  message         String?
+  submittedAt     DateTime           @default(now())
+  reviewedAt      DateTime?
+  reviewedById    String?
+  reviewNotes     String?
+  customerId      String?
+  userId          String?            @unique
+  salesRepresentativeId String?      @map("sales_representative_id")
+  salesRepCodeEntered   String?
+  createdAt       DateTime           @default(now())
+  updatedAt       DateTime           @updatedAt
+
+  reviewed_by     User?              @relation("RegistrationReviewedBy", fields: [reviewedById], references: [id], onDelete: SetNull)
+  customer        Customer?          @relation(fields: [customerId], references: [id], onDelete: SetNull)
+  user            User?              @relation("RegistrationUser", fields: [userId], references: [id], onDelete: SetNull)
+  sales_representative SalesRepresentative? @relation(fields: [salesRepresentativeId], references: [id], onDelete: SetNull)
+
+  @@index([email])
+  @@index([status])
+  @@index([salesRepresentativeId])
+  @@map("customer_registration_applications")
 }
 
 model Warehouse {
@@ -1468,6 +1616,12 @@ enum RoastLevel {
   DARK
 }
 
+enum RegistrationStatus {
+  PENDING
+  APPROVED
+  DENIED
+}
+
 enum UserRole {
   GENERAL_MANAGER
   OPERATIONS_MANAGER
@@ -1480,6 +1634,7 @@ enum UserRole {
   QUALITY_INSPECTOR
   DELIVERY_DRIVER
   SUPPLIER
+  CUSTOMER
 }
 
 enum UserStatus {
@@ -1518,28 +1673,681 @@ model SupplierPayable {
 }
 
 model SupplierPayment {
-  id                String          @id @default(uuid())
-  paymentNo         String          @unique
-  supplierId        String
-  payableId         String
-  amount            Float
-  paymentDate       DateTime        @default(now())
-  method            String          @default("BANK_TRANSFER")
-  bankAccountId     String?
-  bankTxRef         String?
-  reference         String?
-  recordedById      String
-  notes             String?
-  createdAt         DateTime        @default(now())
+  id                   String                     @id @default(uuid())
+  paymentNo            String                     @unique
+  supplierId           String
+  payableId            String
+  amount               Float
+  paymentDate          DateTime                   @default(now())
+  method               String                     @default("BANK_TRANSFER")
+  bankAccountId        String?
+  bankTxRef            String?
+  reference            String?
+  recordedById         String
+  notes                String?
+  status               SupplierPaymentStatus      @default(RECORDED)
+  notificationStatus   NotificationDeliveryStatus @default(PENDING)
+  notificationSentAt   DateTime?
+  notificationError    String?
+  supplierConfirmedAt  DateTime?
+  supplierDisputedAt   DateTime?
+  supplierNotes        String?
+  disputeReason        String?
+  createdAt            DateTime                   @default(now())
 
-  suppliers         Supplier        @relation(fields: [supplierId], references: [id])
-  supplier_payables SupplierPayable @relation(fields: [payableId], references: [id])
-  bank_accounts     BankAccount?    @relation(fields: [bankAccountId], references: [id])
-  users             User            @relation(fields: [recordedById], references: [id])
+  suppliers            Supplier                   @relation(fields: [supplierId], references: [id])
+  supplier_payables    SupplierPayable            @relation(fields: [payableId], references: [id])
+  bank_accounts        BankAccount?               @relation(fields: [bankAccountId], references: [id])
+  users                User                       @relation(fields: [recordedById], references: [id])
 
   @@index([supplierId])
   @@index([payableId])
   @@index([paymentDate])
+  @@index([status])
   @@map("supplier_payments")
 }
+
+model PortalPriceList {
+  id              String       @id @default(uuid())
+  originId        String
+  productCategory String
+  roastLevel      String?
+  productForm     String?
+  packagingTier   String?
+  pricePerKg      Float
+  isActive        Boolean      @default(true)
+  effectiveFrom   DateTime     @default(now())
+  effectiveTo     DateTime?
+  createdAt       DateTime     @default(now())
+  updatedAt       DateTime     @updatedAt
+
+  coffee_origins  CoffeeOrigin @relation(fields: [originId], references: [id])
+
+  @@unique([originId, productCategory, roastLevel, productForm, packagingTier])
+  @@index([originId, productCategory, isActive])
+  @@map("portal_price_lists")
+}
+
+model OrderFeedback {
+  id          String   @id @default(uuid())
+  orderId     String   @unique
+  customerId  String
+  rating      Int
+  comment     String?
+  submittedAt DateTime @default(now())
+
+  orders      Order    @relation(fields: [orderId], references: [id])
+  customers   Customer @relation(fields: [customerId], references: [id])
+
+  @@map("order_feedback")
+}
+
+// ============================================================================
+//  SALES REPRESENTATIVE MANAGEMENT & COMMISSION SYSTEM
+// ============================================================================
+
+enum CommissionStatus {
+  UNPAID
+  PARTIALLY_PAID
+  PAID
+  REVERSED
+}
+
+model SalesRepresentative {
+  id                String     @id @default(uuid())
+  repCode           String     @unique
+  fullName          String
+  phone             String
+  additionalContact String?
+  address           String?
+  notes             String?
+  idDocumentPath    String?
+  idDocumentName    String?
+  idDocumentMime    String?
+  status            UserStatus @default(ACTIVE)
+  registeredAt      DateTime   @default(now())
+  createdById       String?
+  userId            String?    @unique @map("user_id")
+  createdAt         DateTime   @default(now())
+  updatedAt         DateTime   @updatedAt
+
+  created_by                User?                             @relation("SalesRepCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  user                      User?                             @relation("SalesRepUser", fields: [userId], references: [id], onDelete: SetNull)
+  customers                 Customer[]
+  registration_applications CustomerRegistrationApplication[]
+  commissions               SalesCommission[]
+  commission_payments       SalesCommissionPayment[]
+  attribution_audits_from   CustomerAttributionAudit[]        @relation("AttributionFromRep")
+  attribution_audits_to     CustomerAttributionAudit[]        @relation("AttributionToRep")
+
+  @@index([status])
+  @@index([fullName])
+  @@map("sales_representatives")
+}
+
+model CustomerAttributionAudit {
+  id                    String               @id @default(uuid())
+  customerId            String
+  previousSalesRepId    String?
+  newSalesRepId         String?
+  reason                String
+  correctedById         String
+  correctedAt           DateTime             @default(now())
+
+  customer              Customer             @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  previous_sales_rep    SalesRepresentative? @relation("AttributionFromRep", fields: [previousSalesRepId], references: [id], onDelete: SetNull)
+  new_sales_rep         SalesRepresentative? @relation("AttributionToRep", fields: [newSalesRepId], references: [id], onDelete: SetNull)
+  corrected_by          User                 @relation("AttributionCorrectedBy", fields: [correctedById], references: [id])
+
+  @@index([customerId])
+  @@map("customer_attribution_audits")
+}
+
+model SalesCommission {
+  id                    String           @id @default(uuid())
+  commissionNo          String           @unique
+  salesRepresentativeId String
+  customerId            String
+  paymentTransactionId  String           @unique
+  receivableId          String
+  paymentDate           DateTime
+  paymentAmount         Decimal          @db.Decimal(14, 2)
+  commissionRate        Decimal          @db.Decimal(5, 4)
+  commissionAmount      Decimal          @db.Decimal(14, 2)
+  paidAmount            Decimal          @default(0) @db.Decimal(14, 2)
+  outstandingAmount     Decimal          @db.Decimal(14, 2)
+  status                CommissionStatus @default(UNPAID)
+  reversedAt            DateTime?
+  reversalReason        String?
+  reversedById          String?
+  createdAt             DateTime         @default(now())
+  updatedAt             DateTime         @updatedAt
+
+  sales_representative  SalesRepresentative @relation(fields: [salesRepresentativeId], references: [id])
+  customer              Customer            @relation(fields: [customerId], references: [id])
+  payment_transaction   PaymentTransaction  @relation(fields: [paymentTransactionId], references: [id])
+  receivable            CustomerReceivable  @relation(fields: [receivableId], references: [id])
+  reversed_by           User?               @relation("CommissionReversedBy", fields: [reversedById], references: [id], onDelete: SetNull)
+  allocations           CommissionPaymentAllocation[]
+
+  @@index([salesRepresentativeId, status])
+  @@index([customerId])
+  @@index([paymentDate])
+  @@map("sales_commissions")
+}
+
+model SalesCommissionPayment {
+  id                    String   @id @default(uuid())
+  settlementNo          String   @unique
+  salesRepresentativeId String
+  totalAmount           Decimal  @db.Decimal(14, 2)
+  paymentMethod         String
+  reference             String?
+  notes                 String?
+  paymentDate           DateTime @default(now())
+  recordedById          String
+  createdAt             DateTime @default(now())
+
+  sales_representative  SalesRepresentative           @relation(fields: [salesRepresentativeId], references: [id])
+  recorded_by           User                          @relation("CommissionPaymentRecordedBy", fields: [recordedById], references: [id])
+  allocations           CommissionPaymentAllocation[]
+
+  @@index([salesRepresentativeId])
+  @@index([paymentDate])
+  @@map("sales_commission_payments")
+}
+
+model CommissionPaymentAllocation {
+  id                  String                 @id @default(uuid())
+  commissionPaymentId String
+  salesCommissionId   String
+  allocatedAmount     Decimal                @db.Decimal(14, 2)
+  createdAt           DateTime               @default(now())
+
+  commission_payment  SalesCommissionPayment @relation(fields: [commissionPaymentId], references: [id], onDelete: Cascade)
+  sales_commission    SalesCommission        @relation(fields: [salesCommissionId], references: [id])
+
+  @@unique([commissionPaymentId, salesCommissionId])
+  @@index([salesCommissionId])
+  @@map("commission_payment_allocations")
+}
+
+// ============================================================================
+//  SUPPLIER PAYMENT CONFIRMATION & GENERAL MATERIALS PROCUREMENT
+// ============================================================================
+
+enum SupplierPaymentStatus {
+  RECORDED
+  NOTIFICATION_SENT
+  SUPPLIER_CONFIRMED
+  DISPUTED
+}
+
+enum NotificationDeliveryStatus {
+  PENDING
+  SENT
+  FAILED
+}
+
+enum MaterialCategory {
+  PACKAGING
+  PRODUCTION_SUPPLIES
+  CLEANING_SUPPLIES
+  MAINTENANCE
+  SPARE_PARTS
+  OFFICE_SUPPLIES
+  OTHER
+}
+
+enum MaterialPurchaseStatus {
+  PENDING_APPROVAL
+  APPROVED
+  REJECTED
+  RETURNED
+}
+
+model GeneralMaterial {
+  id                String                  @id @default(uuid())
+  sku               String                  @unique
+  name              String
+  category          MaterialCategory
+  unitOfMeasure     String
+  quantityReceived  Decimal                 @default(0) @db.Decimal(14, 2)
+  quantityAvailable Decimal                 @default(0) @db.Decimal(14, 2)
+  quantityConsumed  Decimal                 @default(0) @db.Decimal(14, 2)
+  reorderThreshold  Decimal                 @default(0) @db.Decimal(14, 2)
+  averageUnitCost   Decimal                 @default(0) @db.Decimal(14, 2)
+  storageLocation   String?
+  packingMaterialId String?
+  isActive          Boolean                 @default(true)
+  createdAt         DateTime                @default(now())
+  updatedAt         DateTime                @updatedAt
+
+  packing_material  PackingMaterial?        @relation(fields: [packingMaterialId], references: [id], onDelete: SetNull)
+  purchases         MaterialPurchase[]
+  movements         MaterialStockMovement[]
+
+  @@index([category])
+  @@map("general_materials")
+}
+
+model MaterialPurchase {
+  id              String                 @id @default(uuid())
+  purchaseNo      String                 @unique
+  materialId      String
+  supplierId      String?
+  supplierName    String?
+  quantity        Decimal                @db.Decimal(14, 2)
+  unitOfMeasure   String
+  unitCost        Decimal                @db.Decimal(14, 2)
+  totalCost       Decimal                @db.Decimal(14, 2)
+  purchaseDate    DateTime               @default(now())
+  invoiceNo       String?
+  paymentStatus   String                 @default("UNPAID")
+  paymentMethod   String?
+  bankAccountId   String?
+  documentPath    String?
+  documentName    String?
+  notes           String?
+  status          MaterialPurchaseStatus @default(PENDING_APPROVAL)
+  submittedById   String
+  approvedById    String?
+  approvedAt      DateTime?
+  rejectionReason String?
+  createdAt       DateTime               @default(now())
+  updatedAt       DateTime               @updatedAt
+
+  material        GeneralMaterial        @relation(fields: [materialId], references: [id])
+  supplier        Supplier?              @relation(fields: [supplierId], references: [id], onDelete: SetNull)
+  bank_account    BankAccount?           @relation(fields: [bankAccountId], references: [id], onDelete: SetNull)
+  submitted_by    User                   @relation("MaterialPurchaseSubmittedBy", fields: [submittedById], references: [id])
+  approved_by     User?                  @relation("MaterialPurchaseApprovedBy", fields: [approvedById], references: [id], onDelete: SetNull)
+
+  @@index([status])
+  @@index([materialId])
+  @@map("material_purchases")
+}
+
+model MaterialStockMovement {
+  id           String          @id @default(uuid())
+  movementNo   String          @unique
+  materialId   String
+  type         String
+  quantity     Decimal         @db.Decimal(14, 2)
+  balanceAfter Decimal         @db.Decimal(14, 2)
+  unitCost     Decimal?        @db.Decimal(14, 2)
+  reference    String?
+  packingJobId String?
+  notes        String?
+  recordedById String
+  createdAt    DateTime        @default(now())
+
+  material     GeneralMaterial @relation(fields: [materialId], references: [id])
+  recorded_by  User            @relation(fields: [recordedById], references: [id])
+
+  @@index([materialId])
+  @@index([createdAt])
+  @@map("material_stock_movements")
+}
+
+// ============================================================================
+//  END-TO-END ORDER FULFILLMENT, HANDOVER, DISCREPANCY & PAYMENT VERIFICATION
+// ============================================================================
+
+enum FulfillmentPathType {
+  GREEN_DIRECT
+  ROASTED_PRODUCTION
+}
+
+enum FulfillmentStatus {
+  AWAITING_PRODUCTION
+  AWAITING_PREPARATION
+  PREPARATION_IN_PROGRESS
+  SUBMITTED_FOR_REVIEW
+  RETURNED_FOR_CORRECTION
+  PREPARATION_APPROVED
+  DRIVER_ASSIGNED
+  HANDOVER_DISPUTED
+  HANDOVER_CONFIRMED
+  IN_TRANSIT
+  POD_SUBMITTED
+  CUSTOMER_ACCEPTED
+  CUSTOMER_DISPUTED
+  COMPLETED
+  CANCELLED
+}
+
+enum HandoverStatus {
+  PENDING
+  CONFIRMED
+  DISPUTED
+  RESOLVED
+}
+
+enum DiscrepancyStatus {
+  OPEN
+  RESOLVED
+}
+
+enum CustomerAcceptanceStatus {
+  PENDING
+  ACCEPTED
+  PROBLEM_REPORTED
+}
+
+enum PaymentSubmissionStatus {
+  PENDING_MANAGER_REVIEW
+  RETURNED_FOR_CORRECTION
+  REJECTED
+  APPROVED_FOR_FINANCE
+  POSTED
+}
+
+model OrderFulfillment {
+  id                String              @id @default(uuid())
+  fulfillmentNo     String              @unique
+  orderId           String              @unique
+  pathType          FulfillmentPathType
+  status            FulfillmentStatus   @default(AWAITING_PREPARATION)
+  orderedQtyKg      Float
+  preparedQtyKg     Float?
+  grossWeightKg     Float?
+  tareWeightKg      Float?
+  netWeightKg       Float?
+  bagCount          Int?
+  bagDetails        String?
+  lotAllocations    Json?
+  prepNotes         String?
+  prepPhotos        Json?
+  storekeeperId     String?
+  preparedAt        DateTime?
+  reviewedById      String?
+  reviewedAt        DateTime?
+  returnReason      String?
+  approvedAt        DateTime?
+  revisionCount     Int                 @default(0)
+  createdAt         DateTime            @default(now())
+  updatedAt         DateTime            @updatedAt
+
+  order             Order               @relation(fields: [orderId], references: [id])
+  storekeeper       User?               @relation("FulfillmentStorekeeper", fields: [storekeeperId], references: [id])
+  reviewed_by       User?               @relation("FulfillmentReviewer", fields: [reviewedById], references: [id])
+  delivery          DeliveryRecord?
+  revisions         FulfillmentRevision[]
+  discrepancies     HandoverDiscrepancy[]
+
+  @@index([status])
+  @@index([pathType])
+  @@map("order_fulfillments")
+}
+
+model FulfillmentRevision {
+  id              String           @id @default(uuid())
+  fulfillmentId   String
+  revisionNumber  Int
+  action          String
+  actorId         String
+  preparedQtyKg   Float?
+  grossWeightKg   Float?
+  tareWeightKg    Float?
+  netWeightKg     Float?
+  bagCount        Int?
+  bagDetails      String?
+  lotAllocations  Json?
+  notes           String?
+  photos          Json?
+  reason          String?
+  createdAt       DateTime         @default(now())
+
+  fulfillment     OrderFulfillment @relation(fields: [fulfillmentId], references: [id], onDelete: Cascade)
+  actor           User             @relation(fields: [actorId], references: [id])
+
+  @@index([fulfillmentId])
+  @@map("fulfillment_revisions")
+}
+
+model HandoverDiscrepancy {
+  id                String            @id @default(uuid())
+  discrepancyNo     String            @unique
+  deliveryId        String
+  orderId           String
+  fulfillmentId     String
+  declaredWeightKg  Float
+  receivedWeightKg  Float
+  differenceKg      Float
+  reportedById      String
+  reportedAt        DateTime          @default(now())
+  explanation       String?
+  evidenceUrl       String?
+  status            DiscrepancyStatus @default(OPEN)
+  resolvedById      String?
+  resolvedAt        DateTime?
+  resolutionOutcome String?
+  authorizedQtyKg   Float?
+  resolutionReason  String?
+  resolutionNotes   String?
+  createdAt         DateTime          @default(now())
+  updatedAt         DateTime          @updatedAt
+
+  delivery          DeliveryRecord    @relation(fields: [deliveryId], references: [id])
+  fulfillment       OrderFulfillment  @relation(fields: [fulfillmentId], references: [id])
+  reported_by       User              @relation("DiscrepancyReportedBy", fields: [reportedById], references: [id])
+  resolved_by       User?             @relation("DiscrepancyResolvedBy", fields: [resolvedById], references: [id])
+
+  @@index([status])
+  @@index([deliveryId])
+  @@map("handover_discrepancies")
+}
+
+model CustomerPaymentSubmission {
+  id                   String                  @id @default(uuid())
+  submissionNo         String                  @unique
+  customerId           String
+  orderId              String
+  receivableId         String?
+  submittedAmount      Float
+  paymentMethod        String
+  paymentDate          DateTime
+  bankReference        String?
+  notes                String?
+  receiptUrl           String
+  receiptName          String?
+  status               PaymentSubmissionStatus @default(PENDING_MANAGER_REVIEW)
+  reviewedById         String?
+  reviewedAt           DateTime?
+  reviewNotes          String?
+  rejectionReason      String?
+  postedById           String?
+  postedAt             DateTime?
+  bankAccountId        String?
+  paymentTransactionId String?                 @unique
+  createdAt            DateTime                @default(now())
+  updatedAt            DateTime                @updatedAt
+
+  customer             Customer                @relation(fields: [customerId], references: [id])
+  order                Order                   @relation(fields: [orderId], references: [id])
+  receivable           CustomerReceivable?     @relation(fields: [receivableId], references: [id])
+  reviewed_by          User?                   @relation("PaymentSubmissionReviewedBy", fields: [reviewedById], references: [id])
+  posted_by            User?                   @relation("PaymentSubmissionPostedBy", fields: [postedById], references: [id])
+  bank_account         BankAccount?            @relation(fields: [bankAccountId], references: [id])
+  payment_transaction  PaymentTransaction?     @relation(fields: [paymentTransactionId], references: [id])
+
+  @@index([status])
+  @@index([customerId])
+  @@index([orderId])
+  @@map("customer_payment_submissions")
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+//  INTERNAL GREEN COFFEE PREPARATION & HANDOVER (STOREKEEPER → ROASTER)
+// ═══════════════════════════════════════════════════════════════════════════
+
+enum GreenHandoverStatus {
+  DISPATCHED
+  RETURNED_FOR_CORRECTION
+  VERIFIED
+  DISCREPANCY
+  RESOLVED
+  CANCELLED
+}
+
+model GreenCoffeeHandover {
+  id                       String                   @id @default(uuid())
+  handoverNo               String                   @unique
+  orderId                  String?
+  orderLineItemId          String?
+  originId                 String
+  roastLevel               RoastLevel
+  productForm              String                   @default("WHOLE_BEAN")
+  targetRoastedKg          Float
+  customerTargetRoastedKg  Float                    @default(0)
+  reserveTargetRoastedKg   Float                    @default(0)
+  expectedYieldPct         Float
+  expectedLossPct          Float
+  requiredGreenKg          Float
+  customerGreenKg          Float                    @default(0)
+  reserveGreenKg           Float                    @default(0)
+  expectedCustomerLossKg   Float                    @default(0)
+  expectedReserveLossKg    Float                    @default(0)
+  isPreferredOrigin        Boolean                  @default(false)
+  existingReserveAtPrepKg  Float                    @default(0)
+  reserveDeficitAtPrepKg   Float                    @default(0)
+  reservePolicyKg          Float                    @default(20)
+  availableGreenAtPrepKg   Float                    @default(0)
+  shortageKg               Float                    @default(0)
+  plannedWeightKg          Float
+  dispatchedWeightKg       Float
+  receivedWeightKg         Float?
+  weightDifferenceKg       Float?
+  toleranceKg              Float                    @default(0.05)
+  status                   GreenHandoverStatus      @default(DISPATCHED)
+  isUrgent                 Boolean                  @default(false)
+  storekeeperId            String
+  roasterId                String?
+  dispatchedAt             DateTime                 @default(now())
+  verifiedAt               DateTime?
+  notes                    String?
+  roasterNotes             String?
+  discrepancyReason        String?
+  discrepancyStatus        String                   @default("NONE")
+  resolvedById             String?
+  resolvedAt               DateTime?
+  resolutionOutcome        String?
+  authorizedWeightKg       Float?
+  resolutionNotes          String?
+  returnCount              Int                      @default(0)
+  returnedAt               DateTime?
+  returnedById             String?
+  returnReason             String?
+  resubmittedAt            DateTime?
+  resubmittedById          String?
+  correctionHistory        Json?
+  createdAt                DateTime                 @default(now())
+  updatedAt                DateTime                 @updatedAt
+
+  order                    Order?                   @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  order_line_item          OrderLineItem?           @relation(fields: [orderLineItemId], references: [id], onDelete: Cascade)
+  coffee_origins           CoffeeOrigin             @relation(fields: [originId], references: [id])
+  storekeeper              User                     @relation("GreenHandoverStorekeeper", fields: [storekeeperId], references: [id])
+  roaster                  User?                    @relation("GreenHandoverRoaster", fields: [roasterId], references: [id])
+  resolved_by              User?                    @relation("GreenHandoverResolvedBy", fields: [resolvedById], references: [id])
+  returned_by              User?                    @relation("GreenHandoverReturnedBy", fields: [returnedById], references: [id])
+  resubmitted_by           User?                    @relation("GreenHandoverResubmittedBy", fields: [resubmittedById], references: [id])
+  roasting_job             RoastingJob?
+  lots                     GreenCoffeeHandoverLot[]
+
+  @@index([orderId])
+  @@index([status])
+  @@index([isUrgent])
+  @@map("green_coffee_handovers")
+}
+
+model GreenCoffeeHandoverLot {
+  id             String              @id @default(uuid())
+  handoverId     String
+  inventoryLotId String
+  quantityKg     Float
+  sequence       Int                 @default(1)
+  createdAt      DateTime            @default(now())
+
+  handover       GreenCoffeeHandover @relation(fields: [handoverId], references: [id], onDelete: Cascade)
+  inventory_lot  InventoryLot        @relation(fields: [inventoryLotId], references: [id])
+
+  @@unique([handoverId, inventoryLotId])
+  @@map("green_coffee_handover_lots")
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+//  ROASTED COFFEE CUSTODY, HANDOVER & STOREKEEPER RECEIPT WORKFLOW
+// ═══════════════════════════════════════════════════════════════════════════
+
+enum RoastedCustodyStatus {
+  ROASTED_WITH_ROASTER
+  IN_TRANSIT_TO_STOREKEEPER
+  RETURNED_TO_ROASTER
+  ACCEPTED_BY_STOREKEEPER
+}
+
+enum RoastedHandoverStatus {
+  DISPATCHED
+  RETURNED_FOR_REVIEW
+  RESUBMITTED
+  ACCEPTED
+  CANCELLED
+}
+
+model RoastedCoffeeHandover {
+  id                    String                @id @default(uuid())
+  handoverNo            String                @unique
+  roastingBatchId       String                @unique
+  roastingJobId         String
+  lotId                 String
+  orderId               String?
+  originId              String
+  roastLevel            RoastLevel
+  productForm           String                @default("WHOLE_BEAN")
+  batchProducedKg       Float
+  roasterReportedKg     Float
+  customerAllocatedKg   Float                 @default(0)
+  reserveAllocatedKg    Float                 @default(0)
+  storekeeperReceivedKg Float?
+  acceptedCustomerKg    Float?
+  acceptedReserveKg     Float?
+  weightDifferenceKg    Float?
+  status                RoastedHandoverStatus @default(DISPATCHED)
+  roasterId             String
+  storekeeperId         String?
+  sentAt                DateTime              @default(now())
+  acceptedAt            DateTime?
+  returnedAt            DateTime?
+  returnedById          String?
+  returnReason          String?
+  returnCount           Int                   @default(0)
+  resubmittedAt         DateTime?
+  resubmittedById       String?
+  roasterNotes          String?
+  storekeeperNotes      String?
+  revisionHistory       Json?
+  createdAt             DateTime              @default(now())
+  updatedAt             DateTime              @updatedAt
+
+  roasting_batch        RoastingBatch         @relation(fields: [roastingBatchId], references: [id], onDelete: Cascade)
+  roasting_job          RoastingJob           @relation(fields: [roastingJobId], references: [id])
+  inventory_lot         InventoryLot          @relation(fields: [lotId], references: [id])
+  order                 Order?                @relation(fields: [orderId], references: [id], onDelete: SetNull)
+  coffee_origins        CoffeeOrigin          @relation(fields: [originId], references: [id])
+  roaster               User                  @relation("RoastedHandoverRoaster", fields: [roasterId], references: [id])
+  storekeeper           User?                 @relation("RoastedHandoverStorekeeper", fields: [storekeeperId], references: [id])
+  returned_by           User?                 @relation("RoastedHandoverReturnedBy", fields: [returnedById], references: [id])
+  resubmitted_by        User?                 @relation("RoastedHandoverResubmittedBy", fields: [resubmittedById], references: [id])
+
+  @@index([status])
+  @@index([lotId])
+  @@index([orderId])
+  @@map("roasted_coffee_handovers")
+}
+
+
+
+
 

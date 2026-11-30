@@ -25,6 +25,7 @@ export class ProcurementController {
   }
 
   @Get('requests')
+  @Roles(UserRole.GENERAL_MANAGER, UserRole.OPERATIONS_MANAGER, UserRole.INVENTORY_MANAGER, UserRole.STORE_KEEPER, UserRole.ACCOUNTANT)
   @ApiOperation({ summary: 'List all purchase requests' })
   async findAllRequests(@Query() query: PaginationDto) {
     return this.procurementService.findAllRequests(query);
@@ -61,12 +62,14 @@ export class ProcurementController {
   }
 
   @Get('orders')
+  @Roles(UserRole.GENERAL_MANAGER, UserRole.OPERATIONS_MANAGER, UserRole.INVENTORY_MANAGER, UserRole.STORE_KEEPER, UserRole.ACCOUNTANT, UserRole.QUALITY_INSPECTOR)
   @ApiOperation({ summary: 'List all purchase orders' })
   async findAllOrders(@Query() query: PaginationDto) {
     return this.procurementService.findAllOrders(query);
   }
 
   @Get('orders/outstanding')
+  @Roles(UserRole.GENERAL_MANAGER, UserRole.OPERATIONS_MANAGER, UserRole.INVENTORY_MANAGER, UserRole.STORE_KEEPER, UserRole.QUALITY_INSPECTOR)
   @ApiOperation({ summary: 'Get outstanding purchase orders for receiving' })
   async getOutstandingPOs() {
     const data = await this.procurementService.getOutstandingPOs();
@@ -74,6 +77,7 @@ export class ProcurementController {
   }
 
   @Get('orders/:id/for-receiving')
+  @Roles(UserRole.GENERAL_MANAGER, UserRole.OPERATIONS_MANAGER, UserRole.INVENTORY_MANAGER, UserRole.STORE_KEEPER, UserRole.QUALITY_INSPECTOR)
   @ApiOperation({ summary: 'Get purchase order details for receiving' })
   async getPOForReceiving(@Param('id') id: string) {
     const data = await this.procurementService.getPOForReceiving(id);

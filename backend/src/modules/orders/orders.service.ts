@@ -1,14 +1,20 @@
-import { Injectable, NotFoundException, BadRequestException, ForbiddenException } from '@nestjs/common';
+import { Injectable, NotFoundException, BadRequestException, ForbiddenException, Optional } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { CreateOrderDto } from './dto/create-order.dto';
 import { ApproveOrderDto } from './dto/approve-order.dto';
 import { RejectOrderDto } from './dto/reject-order.dto';
 import { PaginationDto, paginate } from '../../common/dto/pagination.dto';
 import { OrderStatus, UserRole, RoastLevel, NotificationType } from '@prisma/client';
+import { FulfillmentService } from '../fulfillment/fulfillment.service';
+import { NotificationsService } from '../notifications/notifications.service';
 
 @Injectable()
 export class OrdersService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() private readonly fulfillmentService?: FulfillmentService,
+    @Optional() private readonly notificationsService?: NotificationsService,
+  ) {}
 
   // ═══════════════════════════════════════════════════════════
   //  ORDER CREATION WITH AUTHORITATIVE TOTALS & VALIDATION
@@ -76,6 +82,16 @@ export class OrdersService {
       subtotal += lineTotal;
     }
 
+    const isUrgent = Boolean(dto.isUrgent);
+    const totalRoastedKg = Number(
+      lineItemsData.reduce((s, li) => s + Number(li.weightKg || 0), 0).toFixed(2),
+    );
+    if (isUrgent && totalRoastedKg > 20) {
+      throw new BadRequestException(
+        `Urgent orders are limited to 20 kg of roasted coffee total (requested ${totalRoastedKg} kg). Submit as a standard order instead.`,
+      );
+    }
+
     subtotal = Number(subtotal.toFixed(2));
     const taxAmount = Number((subtotal * 0.15).toFixed(2)); // Standard 15% VAT
     const totalAmount = Number((subtotal + taxAmount).toFixed(2));
@@ -110,6 +126,8 @@ export class OrdersService {
         customerId: dto.customerId,
         branchId: dto.branchId || null,
         status: initialStatus,
+        isUrgent,
+        priority: isUrgent ? 'URGENT' : 'NORMAL',
         deliveryDate: dto.deliveryDate ? new Date(dto.deliveryDate) : undefined,
         deliveryAddress: dto.deliveryAddress || customer.address || undefined,
         customerInstructions: dto.customerInstructions || null,
@@ -133,7 +151,7 @@ export class OrdersService {
       },
     });
 
-    // If submitted for approval, trigger notification to managers
+    // If submitted for approval, trigger notification to managers and customer
     if (initialStatus === OrderStatus.PENDING_APPROVAL) {
       await this.notifyManagers(
         'NEW_ORDER_SUBMITTED',
@@ -141,6 +159,18 @@ export class OrdersService {
         'Order',
         order.id,
       );
+      await this.notificationsService?.notifyCustomerByCustomerId?.({
+        customerId: order.customerId,
+        type: 'ORDER',
+        priority: 'MEDIUM',
+        actionRequired: false,
+        category: 'ORDERS',
+        dedupeKey: `cust-order-submitted-${order.id}`,
+        title: `Order Submitted — ${order.orderNo}`,
+        message: `Your order ${order.orderNo} (ETB ${totalAmount.toLocaleString()}) has been submitted and is pending management approval.`,
+        entityType: 'Order',
+        entityId: order.id,
+      });
     }
 
     return order;
@@ -151,7 +181,9 @@ export class OrdersService {
   // ═══════════════════════════════════════════════════════════
 
   async findAll(query: PaginationDto & { status?: OrderStatus; customerId?: string }, userId: string, userRole: UserRole) {
-    const { page = 1, limit = 20, search, status, customerId } = query as any;
+    const page = Math.max(1, Number((query as any).page) || 1);
+    const limit = Math.min(100, Math.max(1, Number((query as any).limit) || 20));
+    const { search, status, customerId } = query as any;
     const skip = (page - 1) * limit;
 
     let where: any = {};
@@ -313,6 +345,41 @@ export class OrdersService {
     const order = await this.findOne(id);
     const checks = await Promise.all(
       order.order_line_items.map(async (item: any) => {
+        if (item.productForm === 'RAW') {
+          const greenLots = await this.prisma.inventoryLot.findMany({
+            where: {
+              type: 'GREEN',
+              originId: item.originId,
+              isActive: true,
+              availableWeightKg: { gt: 0 },
+            },
+          });
+          const totalAvailKg = Number(
+            greenLots.reduce((s, l) => s + l.availableWeightKg, 0).toFixed(2),
+          );
+          const isShortage = totalAvailKg < item.weightKg;
+          return {
+            lineItemId: item.id,
+            productForm: 'RAW',
+            origin: item.coffee_origins?.name,
+            roastLevel: 'RAW',
+            packageSize: item.package_sizes?.name,
+            packagingMaterial: 'Bulk Green Coffee',
+            requestedPackages: item.quantity,
+            requestedWeightKg: item.weightKg,
+            availablePackages: Math.floor(totalAvailKg),
+            availableWeightKg: totalAvailKg,
+            isShortage,
+            shortagePackages: isShortage ? Math.ceil(item.weightKg - totalAvailKg) : 0,
+            status: isShortage
+              ? totalAvailKg > 0
+                ? 'PARTIALLY_AVAILABLE'
+                : 'OUT_OF_STOCK'
+              : 'FULLY_AVAILABLE',
+            feasible: !isShortage,
+          };
+        }
+
         const availability = await this.getFinishedGoodsAvailability({
           productForm: item.productForm,
           originId: item.originId,
@@ -384,6 +451,18 @@ export class OrdersService {
       'Order',
       order.id,
     );
+    await this.notificationsService?.notifyCustomerByCustomerId?.({
+      customerId: order.customerId,
+      type: 'ORDER',
+      priority: 'MEDIUM',
+      actionRequired: false,
+      category: 'ORDERS',
+      dedupeKey: `cust-order-submitted-${order.id}`,
+      title: `Order Submitted — ${order.orderNo}`,
+      message: `Your order ${order.orderNo} (ETB ${order.totalAmount.toLocaleString()}) has been submitted for management approval.`,
+      entityType: 'Order',
+      entityId: order.id,
+    });
 
     return updated;
   }
@@ -400,13 +479,15 @@ export class OrdersService {
 
     const autoReserve = dto?.autoReserve !== false;
 
-    return this.prisma.$transaction(
+    const approvedOrder = await this.prisma.$transaction(
       async (tx) => {
-        // 1. If autoReserve requested, perform atomic finished goods reservations
+        // 1. If autoReserve requested, perform atomic finished goods reservations & queue production demand
         let finalStatus: OrderStatus = OrderStatus.APPROVED;
+        let requiresProduction = false;
 
         if (autoReserve) {
-          const reservationResult = await this.reserveInventoryForOrder(order, tx);
+          const reservationResult = await this.reserveInventoryForOrder(order, tx, managerId);
+          requiresProduction = !reservationResult.fullyReserved;
           finalStatus = reservationResult.fullyReserved ? OrderStatus.CONFIRMED : OrderStatus.APPROVED;
         }
 
@@ -415,6 +496,7 @@ export class OrdersService {
           where: { id },
           data: {
             status: finalStatus,
+            requiresProduction,
             approvedById: managerId,
             approvedAt: new Date(),
             confirmedById: managerId,
@@ -423,15 +505,211 @@ export class OrdersService {
           },
           include: {
             customers: true,
-            order_line_items: true,
+            order_line_items: { include: { coffee_origins: true } },
             inventory_reservations: true,
           },
+        });
+
+        if (this.fulfillmentService) {
+          await this.fulfillmentService.ensureFulfillmentForOrder(tx, updated.id);
+        }
+
+        await tx.notification.updateMany({
+          where: { entityType: 'Order', entityId: updated.id, isRead: false, actionRequired: true },
+          data: { isRead: true, readAt: new Date() },
         });
 
         return updated;
       },
       { maxWait: 15000, timeout: 35000 },
     );
+
+    if (this.notificationsService) {
+      await this.notificationsService.notifyCustomerByCustomerId?.({
+        customerId: approvedOrder.customerId,
+        type: 'APPROVAL',
+        priority: 'MEDIUM',
+        actionRequired: false,
+        category: 'ORDERS',
+        dedupeKey: `cust-order-approved-${approvedOrder.id}`,
+        title: `Order Approved — ${approvedOrder.orderNo}`,
+        message: approvedOrder.requiresProduction
+          ? `Your order ${approvedOrder.orderNo} has been approved and queued for fresh coffee roasting and packaging.`
+          : `Your order ${approvedOrder.orderNo} has been approved and confirmed from stock for fulfillment preparation.`,
+        entityType: 'Order',
+        entityId: approvedOrder.id,
+      });
+
+      await this.notificationsService.notifyRolesIdempotent({
+        roles: [UserRole.SALES_REP],
+        type: 'ORDER',
+        priority: approvedOrder.isUrgent ? 'HIGH' : 'LOW',
+        actionRequired: false,
+        category: 'ORDERS',
+        dedupeKey: `order-approved-sales-${approvedOrder.id}`,
+        title: `Order Approved — ${approvedOrder.orderNo}`,
+        message: `${approvedOrder.isUrgent ? 'URGENT ' : ''}Order ${approvedOrder.orderNo} for ${approvedOrder.customers?.name || 'Customer'} was approved (${approvedOrder.requiresProduction ? 'Production Authorized' : 'Confirmed from Stock'}).`,
+        entityType: 'Order',
+        entityId: approvedOrder.id,
+      });
+
+      if (approvedOrder.requiresProduction) {
+        const totalProdKg = approvedOrder.order_line_items.reduce(
+          (s: number, li: any) => s + Number(li.productionRequiredKg || 0),
+          0,
+        );
+        // Workflow Stage 1 -> Stage 2: Activate & notify Storekeeper for green coffee preparation
+        // (Do NOT notify Head Roaster or allow roasting until Storekeeper weighs/sends green coffee
+        // and Head Roaster independently verifies receipt.)
+        await this.notificationsService.notifyRolesIdempotent({
+          roles: [UserRole.STORE_KEEPER, UserRole.INVENTORY_MANAGER],
+          type: 'ORDER',
+          priority: approvedOrder.isUrgent ? 'CRITICAL' : 'HIGH',
+          actionRequired: true,
+          category: 'PRODUCTION',
+          dedupeKey: `storekeeper-green-prep-${approvedOrder.id}`,
+          title: approvedOrder.isUrgent
+            ? `URGENT Green Coffee Preparation Required — ${approvedOrder.orderNo}`
+            : `Approved Order Requires Green Preparation — ${approvedOrder.orderNo}`,
+          message: `Approved ${approvedOrder.isUrgent ? 'URGENT ' : ''}order ${approvedOrder.orderNo} (${approvedOrder.customers?.name || 'Customer'}) requires ${totalProdKg.toFixed(1)} kg fresh roasted output. Open Green Prep & Handover to calculate required green coffee, weigh lots, and dispatch to Head Roaster.`,
+          entityType: 'GREEN_HANDOVER',
+          entityId: approvedOrder.id,
+        });
+
+        if (approvedOrder.isUrgent) {
+          await this.notificationsService.notifyManagersEvent({
+            type: 'ORDER',
+            priority: 'HIGH',
+            actionRequired: false,
+            category: 'PRODUCTION',
+            dedupeKey: `urgent-prod-auth-${approvedOrder.id}`,
+            title: `Urgent Order Routed to Storekeeper Prep — ${approvedOrder.orderNo}`,
+            message: `Urgent order ${approvedOrder.orderNo} (${totalProdKg.toFixed(1)} kg roasted demand) has been routed to Storekeeper green coffee preparation.`,
+            entityType: 'Order',
+            entityId: approvedOrder.id,
+          });
+        }
+      } else {
+        // Even if customer order was 100% fulfilled from existing stock, check if preferred origin reserve was depleted
+        const preferredOriginIds = Array.from(
+          new Set(
+            approvedOrder.order_line_items
+              .filter((li: any) => li.productForm !== 'RAW' && li.coffee_origins?.isPreferredReserve)
+              .map((li: any) => li.originId),
+          ),
+        ) as string[];
+        if (preferredOriginIds.length > 0) {
+          const remainingLots = await this.prisma.inventoryLot.findMany({
+            where: {
+              originId: { in: preferredOriginIds },
+              type: { in: ['ROASTED', 'PACKED'] },
+              isActive: true,
+              availableWeightKg: { gt: 0 },
+            },
+            select: { originId: true, availableWeightKg: true },
+          });
+          for (const originId of preferredOriginIds) {
+            const avail = remainingLots
+              .filter((l) => l.originId === originId)
+              .reduce((s, l) => s + Number(l.availableWeightKg || 0), 0);
+            if (avail < 20) {
+              const deficit = Number((20 - avail).toFixed(2));
+              const originName =
+                approvedOrder.order_line_items.find((li: any) => li.originId === originId)?.coffee_origins?.name ||
+                'Preferred Origin';
+              await this.notificationsService.notifyRolesIdempotent({
+                roles: [UserRole.STORE_KEEPER, UserRole.INVENTORY_MANAGER],
+                type: 'STOCK_ALERT',
+                priority: 'HIGH',
+                actionRequired: true,
+                category: 'INVENTORY',
+                dedupeKey: `reserve-depleted-${originId}-${approvedOrder.id}`,
+                title: `Fresh Reserve Deficit — ${originName} (${deficit.toFixed(2)} kg needed)`,
+                message: `Order ${approvedOrder.orderNo} consumed finished ${originName} stock, leaving ${avail.toFixed(2)} kg of the 20 kg fresh roasted reserve target. Replenish ${deficit.toFixed(2)} kg roasted.`,
+                entityType: 'INVENTORYLOT',
+                entityId: originId,
+              });
+            }
+          }
+        }
+      }
+    }
+
+    return approvedOrder;
+  }
+
+  /**
+   * Manager: Explicitly adjust a line item's unit price on a PENDING_APPROVAL / DRAFT order.
+   * Never runs automatically; records an explicit note and AuditLog entry.
+   */
+  async adjustLinePrice(
+    orderId: string,
+    lineItemId: string,
+    newUnitPrice: number,
+    managerId: string,
+    reason?: string,
+  ) {
+    if (!Number.isFinite(newUnitPrice) || newUnitPrice <= 0) {
+      throw new BadRequestException('New unit price must be a positive number.');
+    }
+
+    const order = await this.findOne(orderId);
+    if (order.status !== OrderStatus.PENDING_APPROVAL && order.status !== OrderStatus.DRAFT) {
+      throw new BadRequestException(
+        `Cannot adjust price for order in status "${order.status}". Only PENDING_APPROVAL or DRAFT orders can be adjusted.`,
+      );
+    }
+
+    const line = order.order_line_items.find((l: any) => l.id === lineItemId);
+    if (!line) {
+      throw new NotFoundException(`Order line item '${lineItemId}' not found.`);
+    }
+
+    const oldUnitPrice = line.unitPrice;
+    const roundedPrice = Number(newUnitPrice.toFixed(2));
+    const newLineTotal = Number((line.weightKg * roundedPrice).toFixed(2));
+
+    return this.prisma.$transaction(async (tx) => {
+      await tx.orderLineItem.update({
+        where: { id: lineItemId },
+        data: { unitPrice: roundedPrice, lineTotal: newLineTotal },
+      });
+
+      const allLines = await tx.orderLineItem.findMany({ where: { orderId } });
+      const subtotal = Number(allLines.reduce((s, l) => s + l.lineTotal, 0).toFixed(2));
+      const taxAmount = Number((subtotal * 0.15).toFixed(2));
+      const totalAmount = Number((subtotal + taxAmount).toFixed(2));
+
+      const noteLine = `[Price Adjusted: ${line.coffee_origins?.name ?? line.originId} ETB ${oldUnitPrice} -> ETB ${roundedPrice}${reason ? ` (${reason})` : ''}]`;
+      const updated = await tx.order.update({
+        where: { id: orderId },
+        data: {
+          subtotal,
+          taxAmount,
+          totalAmount,
+          notes: order.notes ? `${order.notes}\n${noteLine}` : noteLine,
+        },
+        include: {
+          customers: true,
+          order_line_items: { include: { coffee_origins: true, package_sizes: true, packing_materials: true } },
+        },
+      });
+
+      await tx.auditLog.create({
+        data: {
+          userId: managerId,
+          action: 'UPDATE',
+          entityType: 'ORDER_PRICE',
+          entityId: orderId,
+          entityNo: order.orderNo,
+          oldValues: { lineItemId, unitPrice: oldUnitPrice, totalAmount: order.totalAmount },
+          newValues: { lineItemId, unitPrice: roundedPrice, totalAmount },
+          notes: noteLine,
+        },
+      });
+
+      return updated;
+    }, { maxWait: 10000, timeout: 25000 });
   }
 
   /**
@@ -448,28 +726,78 @@ export class OrdersService {
       throw new BadRequestException('A valid rejection reason (at least 5 characters) is mandatory.');
     }
 
-    const updated = await this.prisma.order.update({
-      where: { id },
-      data: {
-        status: OrderStatus.REJECTED,
-        rejectedById: managerId,
-        rejectedAt: new Date(),
-        rejectionReason: dto.reason.trim(),
-      },
-      include: { customers: true, users_orders_createdByIdTousers: true },
-    });
+    const updated = await this.prisma.$transaction(
+      async (tx) => {
+        // 1. Release all active inventory reservations & queued pending production/lot allocations
+        await this.releaseInventoryReservations(id, tx);
+        await this.cancelPendingProductionJobs(id, tx);
 
-    // Notify creator
-    await this.prisma.notification.create({
-      data: {
-        userId: order.createdById,
-        type: NotificationType.APPROVAL,
-        title: `Order ${order.orderNo} Rejected`,
-        message: `Your order was rejected by management: "${dto.reason}"`,
+        return tx.order.update({
+          where: { id },
+          data: {
+            status: OrderStatus.REJECTED,
+            requiresProduction: false,
+            rejectedById: managerId,
+            rejectedAt: new Date(),
+            rejectionReason: dto.reason.trim(),
+          },
+          include: { customers: true, users_orders_createdByIdTousers: true },
+        });
+      },
+      { maxWait: 10000, timeout: 25000 },
+    );
+
+    // Resolve actionable Manager notifications & notify creator cleanly post-commit
+    await this.notificationsService
+      ?.resolveActionableNotifications('Order', order.id)
+      .catch(() => {});
+    await this.prisma.notification
+      .updateMany({
+        where: { entityType: 'Order', entityId: order.id, isRead: false, actionRequired: true },
+        data: { isRead: true, readAt: new Date() },
+      })
+      .catch(() => {});
+    await this.notificationsService
+      ?.notifyCustomerByCustomerId?.({
+        customerId: order.customerId,
+        type: 'APPROVAL',
+        priority: 'HIGH',
+        actionRequired: false,
+        category: 'ORDERS',
+        dedupeKey: `cust-order-rejected-${order.id}`,
+        title: `Order Not Approved — ${order.orderNo}`,
+        message: `Your order ${order.orderNo} was not approved. Reason: "${dto.reason.trim()}"`,
         entityType: 'Order',
         entityId: order.id,
-      },
-    }).catch(() => {});
+      })
+      .catch(() => {});
+
+    const creatorIsCustomer = order.users_orders_createdByIdTousers && (order.users_orders_createdByIdTousers as any).role === 'CUSTOMER';
+    if (!creatorIsCustomer) {
+      const existingCreatorNotif =
+        typeof this.prisma.notification.findFirst === 'function'
+          ? await this.prisma.notification
+              .findFirst({
+                where: { userId: order.createdById, dedupeKey: `cust-order-rejected-${order.id}` },
+                select: { id: true },
+              })
+              .catch(() => null)
+          : null;
+      if (!existingCreatorNotif) {
+        await this.prisma.notification
+          .create({
+            data: {
+              userId: order.createdById,
+              type: NotificationType.APPROVAL,
+              title: `Order ${order.orderNo} Rejected`,
+              message: `Order ${order.orderNo} was rejected by management: "${dto.reason}"`,
+              entityType: 'Order',
+              entityId: order.id,
+            },
+          })
+          .catch(() => {});
+      }
+    }
 
     return updated;
   }
@@ -487,16 +815,20 @@ export class OrdersService {
       throw new BadRequestException(`Cannot cancel completed order in status "${order.status}".`);
     }
 
-    return this.prisma.$transaction(
+    const cancelled = await this.prisma.$transaction(
       async (tx) => {
-        // 1. Release all active inventory reservations
+        // 1. Release all active inventory reservations & cancel unstarted production/packaging jobs
         await this.releaseInventoryReservations(id, tx);
+        await this.cancelPendingProductionJobs(id, tx);
+
+        await this.notificationsService?.resolveActionableNotifications('Order', id, tx);
 
         // 2. Set order to CANCELLED
         return tx.order.update({
           where: { id },
           data: {
             status: OrderStatus.CANCELLED,
+            requiresProduction: false,
             cancellationReason: reason || 'Cancelled by user',
             cancelledAt: new Date(),
           },
@@ -504,6 +836,40 @@ export class OrdersService {
       },
       { maxWait: 15000, timeout: 30000 },
     );
+
+    await this.notificationsService
+      ?.notifyCustomerByCustomerId?.({
+        customerId: order.customerId,
+        type: 'ORDER',
+        priority: 'HIGH',
+        actionRequired: false,
+        category: 'ORDERS',
+        dedupeKey: `cust-order-cancelled-${order.id}`,
+        title: `Order Cancelled — ${order.orderNo}`,
+        message: `Your order ${order.orderNo} was cancelled. Reason: ${reason || 'Cancelled'}.`,
+        entityType: 'Order',
+        entityId: order.id,
+      })
+      .catch(() => {});
+
+    if (
+      order.status !== OrderStatus.DRAFT ||
+      Number(order.totalAmount || 0) >= 50000
+    ) {
+      await this.notificationsService?.notifyManagersEvent({
+        type: 'ORDER',
+        priority: Number(order.totalAmount || 0) >= 50000 ? 'HIGH' : 'MEDIUM',
+        actionRequired: false,
+        category: 'ORDERS',
+        dedupeKey: `order-cancelled-${order.id}`,
+        title: `Order Cancelled — ${order.orderNo}`,
+        message: `Order ${order.orderNo} for ${order.customers?.name || 'Customer'} (ETB ${Number(order.totalAmount || 0).toLocaleString()}) was cancelled. Reason: ${reason || 'Cancelled by user'}`,
+        entityType: 'Order',
+        entityId: order.id,
+      });
+    }
+
+    return cancelled;
   }
 
   // ═══════════════════════════════════════════════════════════
@@ -511,78 +877,161 @@ export class OrdersService {
   // ═══════════════════════════════════════════════════════════
 
   /**
-   * Reserve finished goods inventory for an order using FIFO allocation.
-   * Strictly matches: type: 'PACKED', productForm, originId, roastLevel, packageSizeId, packagingMaterialId.
+   * Reserve inventory for an order using FIFO allocation:
+   * - RAW (Green Coffee) lines reserve from GREEN inventory lots.
+   * - ROASTED lines reserve from PACKED finished goods lots; if short, queue RoastingJob + PackingJob
+   *   so production & packaging receive the order specifications without duplicating stock deductions.
    */
-  private async reserveInventoryForOrder(order: any, tx: any): Promise<{ fullyReserved: boolean }> {
+  private async reserveInventoryForOrder(order: any, tx: any, managerId?: string): Promise<{ fullyReserved: boolean }> {
+    const existingActiveReservations = await tx.inventoryReservation.findMany({
+      where: { orderId: order.id, status: 'ACTIVE' },
+      include: { inventory_lots: { select: { originId: true, roastLevel: true, productForm: true, type: true } } },
+    });
+
     let allLinesFullyReserved = true;
 
     for (const lineItem of order.order_line_items) {
       const requiredKg = lineItem.weightKg;
       const requiredPackages = lineItem.quantity;
+      const isRaw = lineItem.productForm === 'RAW';
 
-      // Find matching finished goods lots using FIFO (oldest first)
-      const matchingLots = await tx.inventoryLot.findMany({
-        where: {
-          type: 'PACKED',
-          productForm: lineItem.productForm,
-          originId: lineItem.originId,
-          roastLevel: lineItem.roastLevel,
-          packageSizeId: lineItem.packageSizeId,
-          ...(lineItem.packagingMaterialId ? { packagingMaterialId: lineItem.packagingMaterialId } : {}),
-          isActive: true,
-          availableWeightKg: { gt: 0 },
-        },
-        orderBy: { createdAt: 'asc' }, // Strict FIFO
-      });
+      // Determine how much of this line item was already atomically reserved (e.g. at portal checkout)
+      const matchingExistingKg = existingActiveReservations
+        .filter((r: any) =>
+          isRaw
+            ? r.inventory_lots?.type === 'GREEN' && r.inventory_lots?.originId === lineItem.originId
+            : r.inventory_lots?.type === 'PACKED' &&
+              r.inventory_lots?.originId === lineItem.originId &&
+              r.inventory_lots?.roastLevel === lineItem.roastLevel &&
+              r.inventory_lots?.productForm === lineItem.productForm,
+        )
+        .reduce((s: number, r: any) => s + Number(r.quantityKg || 0), 0);
 
-      let remainingWeightKg = requiredKg;
-      let remainingPackages = requiredPackages;
+      const alreadyReservedKg = Math.min(
+        requiredKg,
+        Math.max(Number(lineItem.reservedFromStockKg || 0), matchingExistingKg),
+      );
+      let remainingWeightKg = Math.max(0, Number((requiredKg - alreadyReservedKg).toFixed(2)));
+      const pkgWeight = requiredPackages > 0 ? requiredKg / requiredPackages : 1;
+      let remainingPackages = pkgWeight > 0 ? Math.max(0, Math.round(remainingWeightKg / pkgWeight)) : 0;
 
-      for (const lot of matchingLots) {
-        if (remainingWeightKg <= 0.01) break;
-
-        const reserveKg = Math.min(lot.availableWeightKg, remainingWeightKg);
-        const lotUnitWeight = (lot.totalWeightKg && lot.packageCount) ? lot.totalWeightKg / lot.packageCount : 1.0;
-        const lotAvailBags = lotUnitWeight > 0 ? Math.floor((lot.availableWeightKg + 0.0001) / lotUnitWeight) : (lot.packageCount || remainingPackages);
-        const reserveBags = Math.min(lotAvailBags, remainingPackages);
-
-        // Atomic reservation update:
-        // Decrement availableWeightKg and increment reservedWeightKg
-        const updateRes = await tx.inventoryLot.updateMany({
-          where: {
-            id: lot.id,
-            availableWeightKg: { gte: reserveKg },
-          },
-          data: {
-            availableWeightKg: { decrement: reserveKg },
-            reservedWeightKg: { increment: reserveKg },
-          },
+      if (remainingWeightKg > 0.05) {
+        const matchingLots = await tx.inventoryLot.findMany({
+          where: isRaw
+            ? {
+                type: 'GREEN',
+                originId: lineItem.originId,
+                isActive: true,
+                availableWeightKg: { gt: 0 },
+              }
+            : {
+                type: 'PACKED',
+                productForm: lineItem.productForm,
+                originId: lineItem.originId,
+                roastLevel: lineItem.roastLevel,
+                packageSizeId: lineItem.packageSizeId,
+                ...(lineItem.packagingMaterialId ? { packagingMaterialId: lineItem.packagingMaterialId } : {}),
+                isActive: true,
+                availableWeightKg: { gt: 0 },
+              },
+          orderBy: { createdAt: 'asc' }, // Strict FIFO
         });
 
-        if (updateRes.count === 0) {
-          throw new BadRequestException(
-            `Concurrent reservation conflict on finished goods lot ${lot.lotNo}. Stock was allocated by a competing order.`,
-          );
+        for (const lot of matchingLots) {
+          if (remainingWeightKg <= 0.01) break;
+
+          const reserveKg = Math.min(lot.availableWeightKg, remainingWeightKg);
+          const lotUnitWeight = (lot.totalWeightKg && lot.packageCount) ? lot.totalWeightKg / lot.packageCount : 1.0;
+          const lotAvailBags = lotUnitWeight > 0 ? Math.floor((lot.availableWeightKg + 0.0001) / lotUnitWeight) : (lot.packageCount || remainingPackages);
+          const reserveBags = Math.min(lotAvailBags, remainingPackages);
+
+          const updateRes = await tx.inventoryLot.updateMany({
+            where: {
+              id: lot.id,
+              availableWeightKg: { gte: reserveKg },
+            },
+            data: {
+              availableWeightKg: { decrement: reserveKg },
+              reservedWeightKg: { increment: reserveKg },
+            },
+          });
+
+          if (updateRes.count === 0) {
+            throw new BadRequestException(
+              `Concurrent reservation conflict on lot ${lot.lotNo}. Stock was allocated by a competing order.`,
+            );
+          }
+
+          await tx.inventoryReservation.create({
+            data: {
+              lotId: lot.id,
+              orderId: order.id,
+              quantityKg: reserveKg,
+              packageCount: reserveBags,
+              status: 'ACTIVE',
+            },
+          });
+
+          remainingWeightKg -= reserveKg;
+          remainingPackages -= reserveBags;
         }
-
-        // Create formal InventoryReservation record
-        await tx.inventoryReservation.create({
-          data: {
-            lotId: lot.id,
-            orderId: order.id,
-            quantityKg: reserveKg,
-            packageCount: reserveBags,
-            status: 'ACTIVE',
-          },
-        });
-
-        remainingWeightKg -= reserveKg;
-        remainingPackages -= reserveBags;
       }
+
+      const finalReservedKg = Number(Math.max(0, requiredKg - remainingWeightKg).toFixed(2));
+      const productionRequiredKg = !isRaw && remainingWeightKg > 0.05 ? Number(remainingWeightKg.toFixed(2)) : 0;
+
+      await tx.orderLineItem.update({
+        where: { id: lineItem.id },
+        data: {
+          reservedFromStockKg: finalReservedKg,
+          productionRequiredKg,
+        },
+      });
 
       if (remainingWeightKg > 0.05) {
         allLinesFullyReserved = false;
+
+        // For ROASTED coffee shortages: queue downstream PackingJob placeholder;
+        // Green coffee reservation and RoastingJob unlocking happen strictly via Storekeeper -> Roaster handover.
+        if (!isRaw) {
+          // Queue PackingJob if not already queued for this order/spec
+          const existingPack = await tx.packingJob.findFirst({
+            where: {
+              orderId: order.id,
+              originId: lineItem.originId,
+              roastLevel: lineItem.roastLevel,
+              productForm: lineItem.productForm,
+            },
+          });
+
+          if (!existingPack && managerId) {
+            const packCount = await tx.packingJob.count();
+            let pSeq = packCount + 1;
+            let pJobNo = `PKG-ORD-${pSeq}`;
+            while (await tx.packingJob.findUnique({ where: { jobNo: pJobNo } })) {
+              pSeq++;
+              pJobNo = `PKG-ORD-${pSeq}`;
+            }
+
+            await tx.packingJob.create({
+              data: {
+                jobNo: pJobNo,
+                orderId: order.id,
+                storekeeperById: managerId,
+                packageSizeId: lineItem.packageSizeId,
+                quantity: Math.max(1, Math.round(remainingPackages)),
+                plannedQuantity: Math.max(1, Math.round(remainingPackages)),
+                totalWeightKg: Number(remainingWeightKg.toFixed(2)),
+                productForm: lineItem.productForm,
+                originId: lineItem.originId,
+                roastLevel: lineItem.roastLevel,
+                materialId: lineItem.packagingMaterialId || null,
+                status: 'PENDING',
+                notes: `Order ${order.orderNo} | ${lineItem.productForm} | ${lineItem.roastLevel}`,
+              },
+            });
+          }
+        }
       }
     }
 
@@ -596,6 +1045,10 @@ export class OrdersService {
     const reservations = await tx.inventoryReservation.findMany({
       where: { orderId, status: 'ACTIVE' },
     });
+
+    if (!Array.isArray(reservations) || reservations.length === 0) {
+      return;
+    }
 
     for (const res of reservations) {
       // Atomic restoration: available + qty, reserved - qty
@@ -612,6 +1065,75 @@ export class OrdersService {
         data: { status: 'RELEASED' },
       });
     }
+  }
+
+  /**
+   * Cancel unstarted green handovers, roasting, and packaging jobs for an order and restore any reserved green lots.
+   */
+  private async cancelPendingProductionJobs(orderId: string, tx: any) {
+    // 1. Restore green lots allocated via unstarted GreenCoffeeHandover records
+    const handovers = await tx.greenCoffeeHandover.findMany({
+      where: {
+        orderId,
+        status: { in: ['DISPATCHED', 'DISCREPANCY', 'VERIFIED', 'RESOLVED'] },
+      },
+      include: {
+        lots: true,
+        roasting_job: { select: { id: true, status: true } },
+      },
+    });
+
+    for (const h of handovers) {
+      const jobStartedOrDone = h.roasting_job && !['PENDING', 'SCHEDULED'].includes(h.roasting_job.status);
+      if (jobStartedOrDone) continue;
+
+      for (const hl of h.lots || []) {
+        await tx.inventoryLot.update({
+          where: { id: hl.inventoryLotId },
+          data: {
+            availableWeightKg: { increment: hl.quantityKg },
+            reservedWeightKg: { decrement: hl.quantityKg },
+          },
+        });
+      }
+      await tx.greenCoffeeHandover.update({
+        where: { id: h.id },
+        data: { status: 'CANCELLED', resolutionNotes: 'Order cancelled or rejected' },
+      });
+    }
+
+    // 2. Clean up unstarted RoastingJobLot records ONLY for non-handover jobs (prevents double release)
+    const pendingRoastJobs = await tx.roastingJob.findMany({
+      where: { orderId, status: { in: ['PENDING', 'SCHEDULED'] } },
+      include: { roasting_job_lots: true },
+    });
+
+    for (const job of pendingRoastJobs) {
+      if (!job.greenHandoverId) {
+        for (const jl of job.roasting_job_lots || []) {
+          await tx.inventoryLot.update({
+            where: { id: jl.inventoryLotId },
+            data: {
+              availableWeightKg: { increment: jl.quantityKg },
+              reservedWeightKg: { decrement: jl.quantityKg },
+            },
+          });
+        }
+      }
+      if ((job.roasting_job_lots || []).length > 0) {
+        await tx.roastingJobLot.deleteMany({ where: { roastingJobId: job.id } });
+      }
+    }
+
+    await tx.roastingJob.updateMany({
+      where: { orderId, status: { in: ['PENDING', 'SCHEDULED'] } },
+      data: { status: 'CANCELLED' },
+    });
+    await tx.packingJob.updateMany({
+      where: { orderId, status: { in: ['PENDING', 'SCHEDULED'] } },
+      data: { status: 'CANCELLED' },
+    });
+    await this.notificationsService?.resolveActionableNotifications('GREEN_HANDOVER', orderId, tx);
   }
 
   /**
@@ -681,7 +1203,21 @@ export class OrdersService {
     };
   }
 
-  private async notifyManagers(type: any, message: string, entityType: string, entityId: string) {
+  private async notifyManagers(_type: any, message: string, entityType: string, entityId: string) {
+    if (this.notificationsService) {
+      await this.notificationsService.notifyManagersActionRequired({
+        type: 'ORDER',
+        priority: 'HIGH',
+        category: 'ORDERS',
+        dedupeKey: `order-approval-${entityId}`,
+        title: 'Order Approval Required',
+        message,
+        entityType,
+        entityId,
+      });
+      return;
+    }
+
     const managers = await this.prisma.user.findMany({
       where: {
         role: { in: [UserRole.GENERAL_MANAGER, UserRole.OPERATIONS_MANAGER] },
@@ -695,7 +1231,10 @@ export class OrdersService {
         data: managers.map((m) => ({
           userId: m.id,
           type: NotificationType.ORDER,
-          title: 'Sales Order Alert',
+          priority: 'HIGH',
+          actionRequired: true,
+          category: 'ORDERS',
+          title: 'Order Approval Required',
           message,
           entityType,
           entityId,

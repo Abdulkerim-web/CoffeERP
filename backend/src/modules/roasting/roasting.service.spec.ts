@@ -98,23 +98,100 @@ describe('RoastingService - Production Loop', () => {
       ).rejects.toThrow('No inventory lots assigned');
     });
 
-    it('should REJECT completion when already completed', async () => {
-      // Arrange: Already completed batch
+    it('should return existing completion result idempotently when already completed with output lot', async () => {
+      // Arrange: Already completed batch with linked output lot
+      mockPrismaService.roastingBatch.findUnique.mockResolvedValue({
+        id: 'batch1',
+        batchNo: 'RB-2026-001',
+        greenInputKg: 100,
+        roastedOutputKg: 86,
+        yieldPercent: 86,
+        roastLevel: 'MEDIUM',
+        status: 'COMPLETED',
+        outputLotId: 'output-lot-1',
+        output_lot: {
+          id: 'output-lot-1',
+          lotNo: 'LOT-2026-0001',
+          totalWeightKg: 86,
+        },
+        roasting_jobs: {
+          coffee_origins: { name: 'Ethiopian Yirgacheffe' },
+          roasting_job_lots: [{ inventoryLotId: 'lot1', quantityKg: 100 }],
+        },
+      });
+
+      // Act
+      const result = await service.completeBatch('batch1', { roastedOutputKg: 86, warehouseId: 'wh1' });
+
+      // Assert: Safe idempotent return without touching $transaction
+      expect(result.success).toBe(true);
+      expect(result.alreadyCompleted).toBe(true);
+      expect(result.roastedOutputKg).toBe(86);
+      expect(result.outputLot.lotNo).toBe('LOT-2026-0001');
+      expect(mockPrismaService.$transaction).not.toHaveBeenCalled();
+    });
+
+    it('should REJECT completion when marked COMPLETED without an output lot (reconciliation required)', async () => {
       mockPrismaService.roastingBatch.findUnique.mockResolvedValue({
         id: 'batch1',
         batchNo: 'RB-2026-001',
         greenInputKg: 100,
         roastLevel: 'MEDIUM',
-        status: 'COMPLETED', // ALREADY DONE
+        status: 'COMPLETED',
+        outputLotId: null,
+        output_lot: null,
         roasting_jobs: {
           roasting_job_lots: [{ inventoryLotId: 'lot1', quantityKg: 100 }],
         },
       });
 
-      // Act & Assert
       await expect(
         service.completeBatch('batch1', { roastedOutputKg: 86, warehouseId: 'wh1' })
-      ).rejects.toThrow('Batch already completed');
+      ).rejects.toThrow('has no linked roasted output lot');
+    });
+
+    it('should handle concurrent completion claim idempotently without duplicating inventory', async () => {
+      const mockBatch = {
+        id: 'batch1',
+        batchNo: 'RB-2026-001',
+        greenInputKg: 100,
+        roastLevel: 'MEDIUM',
+        roastingJobId: 'job1',
+        status: 'IN_PROGRESS',
+        roasting_jobs: {
+          id: 'job1',
+          originId: 'origin1',
+          roasting_job_lots: [
+            { sequence: 1, quantityKg: 100, inventory_lots: { id: 'lot1', lotNo: 'LOT-G1', reservedWeightKg: 100, coffee_origins: { name: 'Yirgacheffe' } } },
+          ],
+          coffee_origins: { name: 'Yirgacheffe' },
+        },
+      };
+      mockPrismaService.roastingBatch.findUnique.mockResolvedValueOnce(mockBatch);
+      const createLotSpy = jest.fn();
+      mockPrismaService.$transaction.mockImplementation((cb) =>
+        cb({
+          roastingBatch: {
+            updateMany: jest.fn(() => Promise.resolve({ count: 0 })),
+            findUnique: jest.fn(() =>
+              Promise.resolve({
+                ...mockBatch,
+                status: 'COMPLETED',
+                roastedOutputKg: 86,
+                yieldPercent: 86,
+                outputLotId: 'output-lot-1',
+                output_lot: { id: 'output-lot-1', lotNo: 'LOT-2026-0001', totalWeightKg: 86 },
+              }),
+            ),
+          },
+          inventoryLot: { create: createLotSpy },
+        }),
+      );
+
+      const result = await service.completeBatch('batch1', { roastedOutputKg: 86, warehouseId: 'wh1' });
+      expect(result.success).toBe(true);
+      expect(result.alreadyCompleted).toBe(true);
+      expect(createLotSpy).not.toHaveBeenCalled();
     });
 
     it('should deduct inventory using FIFO and create roasted lot', async () => {
@@ -1096,16 +1173,31 @@ describe('RoastingService - Production Loop', () => {
             update: jest.fn((params) => {
               releases.push({
                 lotId: params.where.id,
-                available: params.data.availableWeightKg.increment,
-                reserved: params.data.reservedWeightKg.decrement,
+                available: params.data.availableWeightKg?.increment ?? params.data.availableWeightKg,
+                reserved: params.data.reservedWeightKg?.decrement ?? params.data.reservedWeightKg,
               });
               return Promise.resolve({});
             }),
             updateMany: jest.fn(() => Promise.resolve({ count: 1 })),
-            findUnique: jest.fn(() => Promise.resolve({})),
+            findUnique: jest.fn((params) => {
+              const qty = params.where.id === 'lot1' ? 60 : 40;
+              return Promise.resolve({
+                id: params.where.id,
+                lotNo: params.where.id.toUpperCase(),
+                totalWeightKg: qty,
+                availableWeightKg: 0,
+                reservedWeightKg: qty,
+              });
+            }),
           },
           roastingJobLot: {
             deleteMany: jest.fn(() => Promise.resolve({})),
+          },
+          inventoryLedger: {
+            create: jest.fn(() => Promise.resolve({})),
+          },
+          auditLog: {
+            create: jest.fn(() => Promise.resolve({})),
           },
         });
       });
@@ -1117,8 +1209,8 @@ describe('RoastingService - Production Loop', () => {
 
       // Assert
       expect(releases).toHaveLength(2);
-      expect(releases[0]).toEqual({ lotId: 'lot1', available: 60, reserved: 60 });
-      expect(releases[1]).toEqual({ lotId: 'lot2', available: 40, reserved: 40 });
+      expect(releases[0]).toEqual({ lotId: 'lot1', available: 60, reserved: 0 });
+      expect(releases[1]).toEqual({ lotId: 'lot2', available: 40, reserved: 0 });
       expect(result.success).toBe(true);
       expect(result.releasedQuantityKg).toBe(100);
       expect(result.job.status).toBe('CANCELLED');
@@ -1137,7 +1229,7 @@ describe('RoastingService - Production Loop', () => {
 
       // Act & Assert
       await expect(service.cancelRoastingJob('job1')).rejects.toThrow(
-        'Cannot cancel completed roasting job'
+        'Cannot cancel a completed roasting job.'
       );
     });
 
@@ -1154,7 +1246,7 @@ describe('RoastingService - Production Loop', () => {
 
       // Act & Assert
       await expect(service.cancelRoastingJob('job1')).rejects.toThrow(
-        'Cannot cancel job with active or completed batches'
+        'Cannot cancel a roasting job after a roasting batch has started or completed.'
       );
     });
 
@@ -1192,6 +1284,12 @@ describe('RoastingService - Production Loop', () => {
           },
           roastingJobLot: {
             deleteMany: jest.fn(() => Promise.resolve({})),
+          },
+          inventoryLedger: {
+            create: jest.fn(() => Promise.resolve({})),
+          },
+          auditLog: {
+            create: jest.fn(() => Promise.resolve({})),
           },
         });
       });
@@ -1235,6 +1333,12 @@ describe('RoastingService - Production Loop', () => {
           },
           roastingJobLot: {
             deleteMany: jest.fn(() => Promise.resolve({})),
+          },
+          inventoryLedger: {
+            create: jest.fn(() => Promise.resolve({})),
+          },
+          auditLog: {
+            create: jest.fn(() => Promise.resolve({})),
           },
         });
       });
