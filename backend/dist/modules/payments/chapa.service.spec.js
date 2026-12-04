@@ -76,26 +76,82 @@ describe('ChapaService', () => {
     afterEach(() => {
         global.fetch = originalFetch;
     });
-    it('reports UNCONFIGURED, SANDBOX, and LIVE modes cleanly without exposing secrets', () => {
+    it('reports UNCONFIGURED, v1/v2 SANDBOX, v1/v2 LIVE, and flags Public Key mistakes cleanly', () => {
         const unconfigured = new chapa_service_1.ChapaService(mockPrisma, createMockConfig({}));
         expect(unconfigured.getConfigStatus()).toMatchObject({
             configured: false,
             mode: 'UNCONFIGURED',
         });
-        const sandbox = new chapa_service_1.ChapaService(mockPrisma, createMockConfig({ CHAPA_SECRET_KEY: 'CHASECK_TEST-sandbox-123' }));
-        expect(sandbox.getConfigStatus()).toMatchObject({
+        const v1Sandbox = new chapa_service_1.ChapaService(mockPrisma, createMockConfig({ CHAPA_SECRET_KEY: 'CHASECK_TEST-sandbox-123' }));
+        expect(v1Sandbox.getConfigStatus()).toMatchObject({
             configured: true,
             mode: 'SANDBOX',
+            apiVersion: 'v1',
+        });
+        const v2Sandbox = new chapa_service_1.ChapaService(mockPrisma, createMockConfig({ CHAPA_SECRET_KEY: 'CHAPA_TEST_PRIVATE_12345' }));
+        expect(v2Sandbox.getConfigStatus()).toMatchObject({
+            configured: true,
+            mode: 'SANDBOX',
+            apiVersion: 'v2',
+            isPublicKeyMistake: false,
+        });
+        const v2PubMistake = new chapa_service_1.ChapaService(mockPrisma, createMockConfig({ CHAPA_SECRET_KEY: 'CHAPA_TEST_PUB_12345' }));
+        expect(v2PubMistake.getConfigStatus()).toMatchObject({
+            configured: false,
+            mode: 'SANDBOX',
+            isPublicKeyMistake: true,
         });
         const live = new chapa_service_1.ChapaService(mockPrisma, createMockConfig({
-            CHAPA_SECRET_KEY: 'CHASECK-live-123',
+            CHAPA_SECRET_KEY: 'CHAPA_LIVE_PRIVATE_123',
             CHAPA_WEBHOOK_SECRET: 'hook-secret',
         }));
         expect(live.getConfigStatus()).toMatchObject({
             configured: true,
             mode: 'LIVE',
+            apiVersion: 'v2',
             webhookConfigured: true,
         });
+    });
+    it('calls Chapa v2 /payments/hosted with minor units (santim) and Idempotency-Key for CHAPA_TEST_ private keys', async () => {
+        const service = new chapa_service_1.ChapaService(mockPrisma, createMockConfig({ CHAPA_SECRET_KEY: 'CHAPA_TEST_PRIVATE_KEY_ABC' }));
+        mockPrisma.order.findUnique.mockResolvedValue({
+            id: 'ord-2',
+            orderNo: 'ORD-2026-0020',
+            customerId: 'cust-1',
+            status: client_1.OrderStatus.APPROVED,
+            totalAmount: 250.5,
+            currency: 'ETB',
+            customers: { id: 'cust-1', name: 'Addis Roasters', email: 'buyer@addis.et', phone: '0911223344', portal_users: [] },
+            customer_receivables: null,
+        });
+        mockPrisma.chapaTransaction.create.mockResolvedValue({ id: 'chapa-2', txRef: 'FLV-TEST' });
+        mockPrisma.chapaTransaction.update.mockImplementation(async ({ data }) => ({
+            id: 'chapa-2',
+            txRef: 'FLV-TEST',
+            amount: 250.5,
+            currency: 'ETB',
+            ...data,
+        }));
+        global.fetch = jest.fn().mockResolvedValue({
+            ok: true,
+            json: async () => ({
+                status: 'success',
+                data: { checkout_url: 'https://checkout.chapa.co/checkout/payment/test123' },
+            }),
+        });
+        const res = await service.initializeCheckout({ orderId: 'ord-2' }, { id: 'user-gm', role: client_1.UserRole.GENERAL_MANAGER });
+        expect(res.checkoutUrl).toBe('https://checkout.chapa.co/checkout/payment/test123');
+        expect(global.fetch).toHaveBeenCalledWith('https://api.chapa.global/v2/payments/hosted', expect.objectContaining({
+            method: 'POST',
+            headers: expect.objectContaining({
+                Authorization: 'Bearer CHAPA_TEST_PRIVATE_KEY_ABC',
+                'Idempotency-Key': expect.any(String),
+            }),
+        }));
+        const [, initOpts] = global.fetch.mock.calls[0];
+        const parsedBody = JSON.parse(initOpts.body);
+        expect(parsedBody.amount).toBe(25050);
+        expect(parsedBody.merchant_reference.length).toBeLessThanOrEqual(20);
     });
     it('blocks a customer from initializing Chapa checkout for another customer order (IDOR guard)', async () => {
         const service = new chapa_service_1.ChapaService(mockPrisma, createMockConfig({ CHAPA_SECRET_KEY: 'CHASECK_TEST-123' }));

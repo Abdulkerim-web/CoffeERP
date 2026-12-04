@@ -10,6 +10,8 @@ export declare class ChapaController {
         data: {
             configured: boolean;
             mode: "SANDBOX" | "LIVE" | "UNCONFIGURED";
+            apiVersion: "v1" | "v2";
+            isPublicKeyMistake: boolean;
             webhookConfigured: boolean;
             currency: string;
             supportedChannels: string[];

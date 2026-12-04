@@ -4,6 +4,8 @@ import api from '../../lib/api';
 interface ChapaGatewayStatus {
   configured: boolean;
   mode: 'SANDBOX' | 'LIVE' | 'UNCONFIGURED';
+  apiVersion?: 'v1' | 'v2';
+  isPublicKeyMistake?: boolean;
   webhookConfigured: boolean;
   currency: string;
   supportedChannels?: string[];
@@ -113,7 +115,11 @@ export default function ChapaTransactionsTab({ onSettled }: { onSettled: () => v
                 color: status?.configured ? '#10b981' : '#f59e0b',
               }}
             >
-              {status?.configured ? `${status.mode} CONNECTED` : 'AWAITING CHAPA_SECRET_KEY'}
+              {status?.isPublicKeyMistake
+                ? 'PUBLIC KEY DETECTED (USE PRIVATE KEY)'
+                : status?.configured
+                  ? `${status.mode} (${status.apiVersion?.toUpperCase() || 'V1'}) CONNECTED`
+                  : 'AWAITING CHAPA_SECRET_KEY'}
             </span>
             <span
               style={{
@@ -129,6 +135,12 @@ export default function ChapaTransactionsTab({ onSettled }: { onSettled: () => v
             </span>
           </div>
         </div>
+
+        {status?.isPublicKeyMistake && (
+          <div style={{ marginTop: 12, padding: '10px 14px', borderRadius: 8, background: 'rgba(239,68,68,0.14)', border: '1px solid rgba(239,68,68,0.4)', fontSize: 12.5, color: '#fca5a5' }}>
+            You pasted a <strong>Public Key</strong> into <code>CHAPA_SECRET_KEY</code>. Replace it in Render with your <strong>Private Key</strong> (click copy next to <strong>Private Key</strong> under Chapa Dashboard → API Keys).
+          </div>
+        )}
 
         {status && !status.configured && (
           <div style={{ marginTop: 12, padding: '10px 14px', borderRadius: 8, background: 'rgba(245,158,11,0.08)', border: '1px solid rgba(245,158,11,0.3)', fontSize: 12.5, color: 'var(--text-secondary)' }}>

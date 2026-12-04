@@ -18,10 +18,13 @@ export declare class ChapaService {
     constructor(prisma: PrismaService, config: ConfigService, notificationsService?: NotificationsService | undefined, salesCommissionsService?: SalesCommissionsService | undefined);
     private getSecretKey;
     private getWebhookSecret;
+    private resolveApiProfile;
     private resolveEnvironment;
     getConfigStatus(): {
         configured: boolean;
         mode: "SANDBOX" | "LIVE" | "UNCONFIGURED";
+        apiVersion: "v1" | "v2";
+        isPublicKeyMistake: boolean;
         webhookConfigured: boolean;
         currency: string;
         supportedChannels: string[];

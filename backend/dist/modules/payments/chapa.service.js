@@ -21,7 +21,8 @@ const crypto = require("crypto");
 const prisma_service_1 = require("../../prisma/prisma.service");
 const notifications_service_1 = require("../notifications/notifications.service");
 const sales_commissions_service_1 = require("../sales-commissions/sales-commissions.service");
-const CHAPA_API_BASE = 'https://api.chapa.co/v1';
+const CHAPA_V1_API_BASE = 'https://api.chapa.co/v1';
+const CHAPA_V2_API_BASE = 'https://api.chapa.global/v2';
 let ChapaService = ChapaService_1 = class ChapaService {
     constructor(prisma, config, notificationsService, salesCommissionsService) {
         this.prisma = prisma;
@@ -31,24 +32,46 @@ let ChapaService = ChapaService_1 = class ChapaService {
         this.logger = new common_1.Logger(ChapaService_1.name);
     }
     getSecretKey() {
-        return (this.config.get('CHAPA_SECRET_KEY') || '').trim();
+        return (this.config.get('CHAPA_SECRET_KEY') || '')
+            .trim()
+            .replace(/^['"]|['"]$/g, '')
+            .trim();
     }
     getWebhookSecret() {
-        return (this.config.get('CHAPA_WEBHOOK_SECRET') || '').trim();
+        return (this.config.get('CHAPA_WEBHOOK_SECRET') || '')
+            .trim()
+            .replace(/^['"]|['"]$/g, '')
+            .trim();
+    }
+    resolveApiProfile() {
+        const key = this.getSecretKey();
+        if (!key) {
+            return { apiVersion: 'v1', mode: 'UNCONFIGURED', isPublicKey: false };
+        }
+        const isPublicKey = key.startsWith('CHAPUBK_') ||
+            key.startsWith('CHAPA_TEST_PUB_') ||
+            key.startsWith('CHAPA_LIVE_PUB_');
+        if (key.startsWith('CHAPA_TEST_')) {
+            return { apiVersion: 'v2', mode: 'SANDBOX', isPublicKey };
+        }
+        if (key.startsWith('CHAPA_LIVE_')) {
+            return { apiVersion: 'v2', mode: 'LIVE', isPublicKey };
+        }
+        if (key.startsWith('CHASECK_TEST-') || key.startsWith('CHAPUBK_TEST-')) {
+            return { apiVersion: 'v1', mode: 'SANDBOX', isPublicKey };
+        }
+        return { apiVersion: 'v1', mode: 'LIVE', isPublicKey };
     }
     resolveEnvironment() {
-        const key = this.getSecretKey();
-        if (!key)
-            return 'UNCONFIGURED';
-        if (key.startsWith('CHASECK_TEST-'))
-            return 'SANDBOX';
-        return 'LIVE';
+        return this.resolveApiProfile().mode;
     }
     getConfigStatus() {
-        const mode = this.resolveEnvironment();
+        const profile = this.resolveApiProfile();
         return {
-            configured: mode !== 'UNCONFIGURED',
-            mode,
+            configured: profile.mode !== 'UNCONFIGURED' && !profile.isPublicKey,
+            mode: profile.mode,
+            apiVersion: profile.apiVersion,
+            isPublicKeyMistake: profile.isPublicKey,
             webhookConfigured: this.getWebhookSecret().length > 0,
             currency: 'ETB',
             supportedChannels: ['Telebirr', 'CBE Birr', 'M-Pesa', 'Awash Birr', 'Amole', 'Visa / Mastercard'],
@@ -110,17 +133,19 @@ let ChapaService = ChapaService_1 = class ChapaService {
         }
         return `${appUrl}/api/v1/payments/chapa/webhook`;
     }
-    generateTxRef(orderNo) {
-        const cleanOrderNo = orderNo.replace(/[^A-Z0-9-]/gi, '').slice(0, 18);
+    generateTxRef() {
         const stamp = Date.now().toString(36).toUpperCase();
         const rand = crypto.randomBytes(3).toString('hex').toUpperCase();
-        return `FLV-${cleanOrderNo}-${stamp}-${rand}`;
+        return `FLV-${stamp}-${rand}`;
     }
     async initializeCheckout(dto, actor) {
         const secretKey = this.getSecretKey();
-        const mode = this.resolveEnvironment();
+        const { apiVersion, mode, isPublicKey } = this.resolveApiProfile();
         if (!secretKey || mode === 'UNCONFIGURED') {
-            throw new common_1.ServiceUnavailableException('Chapa payment gateway is not configured yet. Add CHAPA_SECRET_KEY (CHASECK_TEST-... for free sandbox) to the backend environment variables.');
+            throw new common_1.ServiceUnavailableException('Chapa payment gateway is not configured yet. Add CHAPA_SECRET_KEY (your Private/Test Secret Key) to the backend environment variables.');
+        }
+        if (isPublicKey) {
+            throw new common_1.BadRequestException('CHAPA_SECRET_KEY is currently set to a Public Key (CHAPA_TEST_PUB_... / CHAPUBK_...). Replace it with your Private Key from Chapa Dashboard -> Settings -> API Keys.');
         }
         const order = await this.prisma.order.findUnique({
             where: { id: dto.orderId },
@@ -162,7 +187,7 @@ let ChapaService = ChapaService_1 = class ChapaService {
         if (amount > outstanding + 0.01) {
             throw new common_1.BadRequestException(`Payment amount (ETB ${amount.toLocaleString()}) exceeds outstanding balance (ETB ${outstanding.toLocaleString()}).`);
         }
-        const txRef = this.generateTxRef(order.orderNo);
+        const txRef = this.generateTxRef();
         const returnUrl = this.sanitizeReturnUrl(dto.returnUrl, order.id, txRef);
         const callbackUrl = this.buildCallbackUrl();
         const customerName = (order.customers?.contactPerson || order.customers?.name || 'Flavor Customer').trim();
@@ -185,34 +210,59 @@ let ChapaService = ChapaService_1 = class ChapaService {
                 environment: mode,
             },
         });
-        const payload = {
-            amount: amount.toFixed(2),
-            currency: order.currency || 'ETB',
-            email,
-            first_name: firstName,
-            last_name: lastName,
-            tx_ref: txRef,
-            return_url: returnUrl,
-            ...(callbackUrl ? { callback_url: callbackUrl } : {}),
-            customization: {
-                title: `Order ${order.orderNo}`.slice(0, 16),
-                description: `Flavor Coffee Roasters order payment (${order.orderNo})`.slice(0, 50),
-            },
+        const isV2 = apiVersion === 'v2';
+        const endpoint = isV2
+            ? `${CHAPA_V2_API_BASE}/payments/hosted`
+            : `${CHAPA_V1_API_BASE}/transaction/initialize`;
+        const headers = {
+            Authorization: `Bearer ${secretKey}`,
+            'Content-Type': 'application/json',
+            ...(isV2 ? { 'Idempotency-Key': txRef } : {}),
         };
-        if (order.customers?.phone) {
-            payload.phone_number = order.customers.phone;
-        }
-        try {
-            const response = await fetch(`${CHAPA_API_BASE}/transaction/initialize`, {
-                method: 'POST',
-                headers: {
-                    Authorization: `Bearer ${secretKey}`,
-                    'Content-Type': 'application/json',
+        const customizationTitle = `Order ${order.orderNo}`.replace(/[^a-zA-Z0-9\s\-_]/g, '').slice(0, 16);
+        const customizationDesc = `Flavor Coffee ${order.orderNo}`.replace(/[^a-zA-Z0-9\s\-_]/g, '').slice(0, 50);
+        const payload = isV2
+            ? {
+                amount: Math.round(amount * 100),
+                currency: order.currency || 'ETB',
+                merchant_reference: txRef,
+                customer: {
+                    first_name: firstName,
+                    last_name: lastName,
+                    email,
+                    ...(order.customers?.phone ? { phone_number: order.customers.phone } : {}),
                 },
+                return_url: returnUrl,
+                ...(callbackUrl ? { callback_url: callbackUrl } : {}),
+                customization: {
+                    title: customizationTitle,
+                    description: customizationDesc,
+                },
+            }
+            : {
+                amount: amount.toFixed(2),
+                currency: order.currency || 'ETB',
+                email,
+                first_name: firstName,
+                last_name: lastName,
+                tx_ref: txRef,
+                return_url: returnUrl,
+                ...(callbackUrl ? { callback_url: callbackUrl } : {}),
+                ...(order.customers?.phone ? { phone_number: order.customers.phone } : {}),
+                customization: {
+                    title: customizationTitle,
+                    description: customizationDesc,
+                },
+            };
+        try {
+            const response = await fetch(endpoint, {
+                method: 'POST',
+                headers,
                 body: JSON.stringify(payload),
             });
             const body = (await response.json());
             const checkoutUrl = body?.data?.checkout_url;
+            const returnedChapaRef = body?.data?.chapa_reference || body?.data?.reference || null;
             if (!response.ok || body?.status !== 'success' || !checkoutUrl) {
                 const reason = body?.message || `Chapa initialize failed (${response.status})`;
                 await this.prisma.chapaTransaction.update({
@@ -229,6 +279,7 @@ let ChapaService = ChapaService_1 = class ChapaService {
                 where: { id: pendingRecord.id },
                 data: {
                     checkoutUrl,
+                    ...(returnedChapaRef ? { chapaRef: returnedChapaRef } : {}),
                     rawInitResponse: body,
                 },
             });
@@ -280,10 +331,15 @@ let ChapaService = ChapaService_1 = class ChapaService {
             };
         }
         const secretKey = this.getSecretKey();
-        if (!secretKey) {
-            throw new common_1.ServiceUnavailableException('CHAPA_SECRET_KEY is not configured on the backend.');
+        const { apiVersion, isPublicKey } = this.resolveApiProfile();
+        if (!secretKey || isPublicKey) {
+            throw new common_1.ServiceUnavailableException('CHAPA_SECRET_KEY must be set to your Private/Secret Key on the backend.');
         }
-        const response = await fetch(`${CHAPA_API_BASE}/transaction/verify/${encodeURIComponent(txRef)}`, {
+        const isV2 = apiVersion === 'v2';
+        const verifyUrl = isV2
+            ? `${CHAPA_V2_API_BASE}/payments/${encodeURIComponent(txRow.chapaRef || txRef)}/verify`
+            : `${CHAPA_V1_API_BASE}/transaction/verify/${encodeURIComponent(txRef)}`;
+        const response = await fetch(verifyUrl, {
             method: 'GET',
             headers: {
                 Authorization: `Bearer ${secretKey}`,
@@ -291,8 +347,9 @@ let ChapaService = ChapaService_1 = class ChapaService {
         });
         const verifyBody = (await response.json());
         const chData = verifyBody?.data;
-        if (!response.ok || verifyBody?.status !== 'success' || chData?.status !== 'success') {
-            const chStatus = (chData?.status || '').toLowerCase();
+        const normalizedChStatus = String(chData?.status || '').toUpperCase();
+        if (!response.ok || verifyBody?.status !== 'success' || normalizedChStatus !== 'SUCCESS') {
+            const chStatus = normalizedChStatus.toLowerCase();
             const nextStatus = chStatus === 'failed' ? 'FAILED' : chStatus === 'cancelled' ? 'CANCELLED' : txRow.status;
             const updated = await this.prisma.chapaTransaction.update({
                 where: { id: txRow.id },
@@ -310,10 +367,15 @@ let ChapaService = ChapaService_1 = class ChapaService {
                 transaction: updated,
             };
         }
-        if (chData.tx_ref && chData.tx_ref !== txRow.txRef) {
-            throw new common_1.BadRequestException('Chapa verification tx_ref mismatch.');
+        const returnedRef = chData?.merchant_reference || chData?.tx_ref;
+        if (returnedRef && returnedRef !== txRow.txRef) {
+            throw new common_1.BadRequestException('Chapa verification transaction reference mismatch.');
         }
-        const paidAmount = Number(chData.amount ?? txRow.amount);
+        const paidAmount = chData?.amount !== undefined
+            ? isV2
+                ? Number(chData.amount) / 100
+                : Number(chData.amount)
+            : txRow.amount;
         if (!Number.isFinite(paidAmount) || paidAmount + 0.01 < txRow.amount) {
             await this.prisma.chapaTransaction.update({
                 where: { id: txRow.id },
@@ -325,10 +387,10 @@ let ChapaService = ChapaService_1 = class ChapaService {
             });
             throw new common_1.BadRequestException('Verified Chapa amount does not match expected order payment amount.');
         }
-        if (chData.currency && chData.currency.toUpperCase() !== txRow.currency.toUpperCase()) {
+        if (chData?.currency && chData.currency.toUpperCase() !== txRow.currency.toUpperCase()) {
             throw new common_1.BadRequestException(`Currency mismatch: expected ${txRow.currency}, got ${chData.currency}.`);
         }
-        return this.settleVerifiedChapaTransaction(txRow.id, chData.reference || null, chData.method || null, verifyBody, actor?.id || txRow.initiatedByUserId || undefined);
+        return this.settleVerifiedChapaTransaction(txRow.id, chData?.chapa_reference || chData?.reference || txRow.chapaRef || null, chData?.method || chData?.payment_method || null, verifyBody, actor?.id || txRow.initiatedByUserId || undefined);
     }
     async settleVerifiedChapaTransaction(chapaTxId, chapaRef, channel, verifyBody, actorUserId) {
         const result = await this.prisma.$transaction(async (tx) => {
@@ -612,9 +674,21 @@ let ChapaService = ChapaService_1 = class ChapaService {
                 throw new common_1.UnauthorizedException('Invalid Chapa webhook signature.');
             }
         }
-        const txRef = typeof body?.tx_ref === 'string' ? body.tx_ref.trim() : '';
+        let txRef = typeof body?.tx_ref === 'string'
+            ? body.tx_ref.trim()
+            : typeof body?.merchant_reference === 'string'
+                ? body.merchant_reference.trim()
+                : '';
+        if (!txRef && typeof body?.chapa_reference === 'string' && body.chapa_reference.trim()) {
+            const byChapaRef = await this.prisma.chapaTransaction.findFirst({
+                where: { chapaRef: body.chapa_reference.trim() },
+                select: { txRef: true },
+            });
+            if (byChapaRef)
+                txRef = byChapaRef.txRef;
+        }
         if (!txRef) {
-            return { received: true, ignored: true, reason: 'No tx_ref in webhook payload' };
+            return { received: true, ignored: true, reason: 'No tx_ref or merchant_reference in webhook payload' };
         }
         const verified = await this.verifyAndSettleTransaction(txRef);
         return {
