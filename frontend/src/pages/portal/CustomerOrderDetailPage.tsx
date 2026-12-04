@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import api from '../../lib/api'
 import OrderStatusBadge from './OrderStatusBadge'
+import ChapaOrderPaymentBox from '../../components/portal/ChapaOrderPaymentBox'
 
 const TIMELINE_STEPS = [
   { key: 'PENDING_APPROVAL', label: 'Submitted' },
@@ -341,6 +342,9 @@ export default function CustomerOrderDetailPage() {
           </table>
         </div>
       </div>
+
+      {/* Real-time Chapa Online Payment & Tracking */}
+      <ChapaOrderPaymentBox order={order} onPaymentSettled={load} />
 
       {actionMsg && (
         <div

@@ -1607,15 +1607,25 @@ export class FulfillmentService {
         },
       });
 
+      const existingRec = await tx.customerReceivable.findUnique({
+        where: { orderId: order.id },
+        select: { status: true },
+      });
+      const alreadyPaidInFull = existingRec?.status === PaymentStatus.PAID;
+
       await tx.order.update({
         where: { id: order.id },
-        data: { status: OrderStatus.FULFILLED },
+        data: { status: alreadyPaidInFull ? OrderStatus.PAID : OrderStatus.FULFILLED },
       });
 
       if (order.fulfillment) {
         await tx.orderFulfillment.update({
           where: { id: order.fulfillment.id },
-          data: { status: FulfillmentStatus.CUSTOMER_ACCEPTED },
+          data: {
+            status: alreadyPaidInFull
+              ? FulfillmentStatus.COMPLETED
+              : FulfillmentStatus.CUSTOMER_ACCEPTED,
+          },
         });
       }
 

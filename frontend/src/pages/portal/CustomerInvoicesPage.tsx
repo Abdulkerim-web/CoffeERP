@@ -6,16 +6,41 @@ export default function CustomerInvoicesPage() {
   const [invoices, setInvoices] = useState<any[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
+  const [chapaConfigured, setChapaConfigured] = useState(false)
+  const [payingOrderId, setPayingOrderId] = useState<string | null>(null)
 
   useEffect(() => {
-    api.get('/portal/invoices')
-      .then(res => {
-        const data = res.data?.data ?? res.data
+    Promise.all([
+      api.get('/portal/invoices'),
+      api.get('/payments/chapa/status').catch(() => ({ data: { data: { configured: false } } })),
+    ])
+      .then(([invRes, chapRes]) => {
+        const data = invRes.data?.data ?? invRes.data
         setInvoices(Array.isArray(data) ? data : [])
+        setChapaConfigured(Boolean(chapRes.data?.data?.configured))
       })
       .catch(() => setError('Failed to load invoices. Please refresh.'))
       .finally(() => setLoading(false))
   }, [])
+
+  const payInvoiceWithChapa = async (orderId: string) => {
+    setPayingOrderId(orderId)
+    setError('')
+    try {
+      const res = await api.post('/payments/chapa/initialize', {
+        orderId,
+        returnUrl: `${window.location.origin}/customer-portal/orders/${orderId}`,
+      })
+      const payload = res.data?.data ?? res.data
+      if (payload?.checkoutUrl) {
+        window.location.href = payload.checkoutUrl
+      }
+    } catch (err: any) {
+      setError(err?.response?.data?.message || 'Unable to start Chapa checkout.')
+    } finally {
+      setPayingOrderId(null)
+    }
+  }
 
   const statusBadge = (status: string) => {
     if (status === 'PAID') return { color: '#6ee7b7', bg: 'rgba(16,185,129,0.16)', border: 'rgba(16,185,129,0.38)' }
@@ -63,18 +88,21 @@ export default function CustomerInvoicesPage() {
                   <th style={{ textAlign: 'right' }}>Paid (ETB)</th>
                   <th style={{ textAlign: 'right' }}>Balance (ETB)</th>
                   <th style={{ textAlign: 'center' }}>Status</th>
+                  <th style={{ textAlign: 'right' }}>Pay Online</th>
                 </tr>
               </thead>
               <tbody>
                 {invoices.map(inv => {
                   const st = statusBadge(inv.status)
                   const overdue = new Date(inv.dueDate) < new Date() && inv.status !== 'PAID'
+                  const targetOrderId = inv.orderId ?? inv.order?.id ?? inv.orders?.id
+                  const payable = Number(inv.balance ?? 0) > 0.01 && inv.status !== 'PAID' && Boolean(targetOrderId)
                   return (
                     <tr key={inv.id}>
                       <td style={{ fontWeight: 700, color: 'var(--text-1)', whiteSpace: 'nowrap' }}>{inv.invoiceNo}</td>
                       <td style={{ color: 'var(--text-2)', whiteSpace: 'nowrap' }}>
-                        {inv.order?.id || inv.orders?.id ? (
-                          <Link to={`/customer-portal/orders/${inv.order?.id ?? inv.orders?.id}`} className="portal-link">
+                        {targetOrderId ? (
+                          <Link to={`/customer-portal/orders/${targetOrderId}`} className="portal-link">
                             {inv.order?.orderNo ?? inv.orders?.orderNo}
                           </Link>
                         ) : (
@@ -110,6 +138,27 @@ export default function CustomerInvoicesPage() {
                         >
                           {inv.status}
                         </span>
+                      </td>
+                      <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                        {payable ? (
+                          chapaConfigured ? (
+                            <button
+                              type="button"
+                              disabled={payingOrderId === targetOrderId}
+                              onClick={() => payInvoiceWithChapa(targetOrderId)}
+                              className="portal-btn-primary"
+                              style={{ padding: '5px 12px', fontSize: 12, background: 'linear-gradient(135deg, #10b981, #059669)' }}
+                            >
+                              {payingOrderId === targetOrderId ? 'Opening...' : '⚡ Pay (Chapa)'}
+                            </button>
+                          ) : (
+                            <Link to={`/customer-portal/orders/${targetOrderId}`} className="portal-btn-secondary" style={{ padding: '5px 12px', fontSize: 12 }}>
+                              Pay Options →
+                            </Link>
+                          )
+                        ) : (
+                          <span style={{ color: '#6ee7b7', fontSize: 12, fontWeight: 700 }}>Settled</span>
+                        )}
                       </td>
                     </tr>
                   )

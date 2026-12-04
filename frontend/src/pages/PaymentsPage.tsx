@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import Modal, { SubmitBtn, Badge } from '../components/Modal';
 import api from '../lib/api';
 import { exportPaymentsPDF } from '../utils/pdfExport';
+import ChapaTransactionsTab from '../components/payments/ChapaTransactionsTab';
 
 const thStyle: React.CSSProperties = {
   padding: '0.75rem 1rem',
@@ -23,7 +24,7 @@ const tdStyle: React.CSSProperties = {
 };
 
 export default function PaymentsPage() {
-  const [activeTab, setActiveTab] = useState<'overview' | 'receivables' | 'payables' | 'aging' | 'treasury' | 'finance_queue'>('overview');
+  const [activeTab, setActiveTab] = useState<'overview' | 'receivables' | 'payables' | 'aging' | 'treasury' | 'finance_queue' | 'chapa'>('overview');
   const [receivables, setReceivables] = useState<any[]>([]);
   const [payables, setPayables] = useState<any[]>([]);
   const [supplierPayments, setSupplierPayments] = useState<any[]>([]);
@@ -423,6 +424,7 @@ export default function PaymentsPage() {
           { key: 'payables', label: '📤 Accounts Payable (Supplier Obligations)', count: payables.length },
           { key: 'aging', label: '⏳ AR / AP Aging & Overdue Analysis' },
           { key: 'treasury', label: '🏦 Treasury Cash & Bank Accounts', count: bankAccounts.length },
+          { key: 'chapa', label: '⚡ Chapa Online' },
         ].map((tab) => {
           const isActive = activeTab === tab.key;
           return (
@@ -1089,6 +1091,9 @@ export default function PaymentsPage() {
           </div>
         </div>
       )}
+
+      {/* TAB 5: CHAPA ONLINE GATEWAY & REAL-TIME SETTLEMENT */}
+      {activeTab === 'chapa' && <ChapaTransactionsTab onSettled={loadAll} />}
 
       {/* MODAL 1: RECORD CUSTOMER PAYMENT */}
       <Modal open={openCustomerModal} onClose={() => { setOpenCustomerModal(false); setSelectedReceivable(null); }} title={`Customer Payment: ${selectedReceivable?.invoiceNo || ''}`} icon="📥" width={600}>

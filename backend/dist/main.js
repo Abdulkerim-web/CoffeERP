@@ -13,6 +13,7 @@ const http_exception_filter_1 = require("./common/filters/http-exception.filter"
 const response_interceptor_1 = require("./common/interceptors/response.interceptor");
 async function bootstrap() {
     const app = await core_1.NestFactory.create(app_module_1.AppModule, {
+        rawBody: true,
         logger: ['error', 'warn', 'log'],
     });
     app.set('trust proxy', 1);

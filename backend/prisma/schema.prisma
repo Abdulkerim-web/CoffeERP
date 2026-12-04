@@ -340,6 +340,7 @@ model CustomerReceivable {
   payment_transactions PaymentTransaction[]
   sales_commissions    SalesCommission[]
   payment_submissions  CustomerPaymentSubmission[]
+  chapa_transactions   ChapaTransaction[]
 
   @@map("customer_receivables")
 }
@@ -389,6 +390,7 @@ model Customer {
   sales_commissions    SalesCommission[]
   attribution_audits   CustomerAttributionAudit[]
   payment_submissions  CustomerPaymentSubmission[]
+  chapa_transactions   ChapaTransaction[]
 
   @@index([salesRepresentativeId])
   @@map("customers")
@@ -775,6 +777,7 @@ model Order {
   payment_submissions               CustomerPaymentSubmission[]
   green_coffee_handovers            GreenCoffeeHandover[]
   roasted_coffee_handovers          RoastedCoffeeHandover[]
+  chapa_transactions                ChapaTransaction[]
 
   @@map("orders")
 }
@@ -899,6 +902,7 @@ model PaymentTransaction {
   users                User               @relation(fields: [recordedById], references: [id])
   sales_commission     SalesCommission?
   payment_submission   CustomerPaymentSubmission?
+  chapa_transaction    ChapaTransaction?
 
   @@map("payment_transactions")
 }
@@ -1433,6 +1437,7 @@ model User {
   shift                                                    WorkShift?                        @relation(fields: [shiftId], references: [id], onDelete: SetNull)
   attendance_correction_requests                           AttendanceCorrectionRequest[]     @relation("CorrectionEmployee")
   attendance_corrections_reviewed                          AttendanceCorrectionRequest[]     @relation("CorrectionReviewer")
+  chapa_transactions_initiated                             ChapaTransaction[]                @relation("ChapaInitiatedBy")
 
   @@map("users")
 }
@@ -2418,6 +2423,42 @@ model RoastedCoffeeHandover {
   @@index([lotId])
   @@index([orderId])
   @@map("roasted_coffee_handovers")
+}
+
+model ChapaTransaction {
+  id                   String              @id @default(uuid())
+  txRef                String              @unique
+  chapaRef             String?
+  customerId           String
+  orderId              String
+  receivableId         String?
+  paymentTransactionId String?             @unique
+  initiatedByUserId    String?
+  amount               Float
+  currency             String              @default("ETB")
+  status               String              @default("PENDING")
+  checkoutUrl          String?
+  paymentMethod        String?
+  environment          String              @default("SANDBOX")
+  rawInitResponse      Json?
+  rawVerifyResponse    Json?
+  verifiedAt           DateTime?
+  settledAt            DateTime?
+  failureReason        String?
+  createdAt            DateTime            @default(now())
+  updatedAt            DateTime            @updatedAt
+
+  customer             Customer            @relation(fields: [customerId], references: [id])
+  order                Order               @relation(fields: [orderId], references: [id])
+  receivable           CustomerReceivable? @relation(fields: [receivableId], references: [id])
+  payment_transaction  PaymentTransaction? @relation(fields: [paymentTransactionId], references: [id])
+  initiated_by         User?               @relation("ChapaInitiatedBy", fields: [initiatedByUserId], references: [id], onDelete: SetNull)
+
+  @@index([orderId])
+  @@index([customerId])
+  @@index([status])
+  @@index([createdAt])
+  @@map("chapa_transactions")
 }
 
 

@@ -373,6 +373,7 @@ export declare class PortalController {
         id: string;
         status: import(".prisma/client").$Enums.PaymentStatus;
         orders: {
+            id: string;
             status: import(".prisma/client").$Enums.OrderStatus;
             createdAt: Date;
             orderNo: string;
@@ -382,6 +383,7 @@ export declare class PortalController {
         paidAmount: number;
         balance: number;
         dueDate: Date;
+        orderId: string;
         invoiceDate: Date;
     }[]>;
 }

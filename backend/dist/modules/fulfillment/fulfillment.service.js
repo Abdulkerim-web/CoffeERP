@@ -1274,14 +1274,23 @@ let FulfillmentService = class FulfillmentService {
                     customerAcceptanceNotes: body.notes?.trim() || null,
                 },
             });
+            const existingRec = await tx.customerReceivable.findUnique({
+                where: { orderId: order.id },
+                select: { status: true },
+            });
+            const alreadyPaidInFull = existingRec?.status === client_1.PaymentStatus.PAID;
             await tx.order.update({
                 where: { id: order.id },
-                data: { status: client_1.OrderStatus.FULFILLED },
+                data: { status: alreadyPaidInFull ? client_1.OrderStatus.PAID : client_1.OrderStatus.FULFILLED },
             });
             if (order.fulfillment) {
                 await tx.orderFulfillment.update({
                     where: { id: order.fulfillment.id },
-                    data: { status: client_1.FulfillmentStatus.CUSTOMER_ACCEPTED },
+                    data: {
+                        status: alreadyPaidInFull
+                            ? client_1.FulfillmentStatus.COMPLETED
+                            : client_1.FulfillmentStatus.CUSTOMER_ACCEPTED,
+                    },
                 });
             }
             await tx.auditLog.create({

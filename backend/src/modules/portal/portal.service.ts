@@ -860,9 +860,9 @@ export class PortalService {
     return this.prisma.customerReceivable.findMany({
       where: { customerId },
       select: {
-        id: true, invoiceNo: true, invoiceDate: true, dueDate: true,
+        id: true, orderId: true, invoiceNo: true, invoiceDate: true, dueDate: true,
         totalAmount: true, paidAmount: true, balance: true, status: true,
-        orders: { select: { orderNo: true, status: true, createdAt: true } },
+        orders: { select: { id: true, orderNo: true, status: true, createdAt: true } },
       },
       orderBy: { invoiceDate: 'desc' },
     });
