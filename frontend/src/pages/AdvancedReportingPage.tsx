@@ -1,565 +1,672 @@
-import React, { useState, useEffect } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import api from '../lib/api';
+
+interface TopMetricItem {
+  name: string;
+  total: number;
+}
+
+interface SalesWidgetData {
+  totalRevenue: number;
+  totalOrders: number;
+  avgOrderValue: number;
+  ordersByStatus?: {
+    draft?: number;
+    confirmed?: number;
+    inProduction?: number;
+    packed?: number;
+    delivered?: number;
+    cancelled?: number;
+  };
+  topCustomers?: TopMetricItem[];
+  topOrigins?: TopMetricItem[];
+}
+
+interface InventoryWidgetData {
+  totalStockKg: number;
+  reservedKg: number;
+  availableKg: number;
+  totalLots?: number;
+  lowStockCount: number;
+  lowStockItems?: Array<{
+    lotNo: string;
+    origin: string;
+    warehouse: string;
+    availableKg: number;
+  }>;
+  stockByOrigin?: Record<string, number>;
+  stockByWarehouse?: Record<string, number>;
+}
+
+interface QualityWidgetData {
+  totalInspections: number;
+  passedCount: number;
+  rejectedCount: number;
+  pendingCount?: number;
+  passRate: string;
+  avgDefects: string;
+}
+
+interface FinancialWidgetData {
+  totalRevenue: number;
+  totalCollected: number;
+  totalExpenses: number;
+  netProfit: number;
+  profitMargin: string;
+  collectionRate?: string;
+  paymentStatus?: {
+    paid?: number;
+    unpaid?: number;
+    overdue?: number;
+  };
+}
+
+interface RoastingWidgetData {
+  totalJobs: number;
+  completedJobs: number;
+  failedJobs: number;
+  totalBatches?: number;
+  completionRate: string;
+  avgYieldPercent: string;
+}
+
+interface ReportTemplate {
+  id: string;
+  name: string;
+  description: string;
+  fields: string[];
+  exportType?: string;
+}
+
+interface DashboardWidget {
+  id: string;
+  type: string;
+  data: unknown;
+}
+
+const cardStyle: React.CSSProperties = {
+  background: 'var(--bg-card)',
+  border: '1px solid var(--border-subtle)',
+  borderRadius: '14px',
+  padding: '1.25rem',
+  color: 'var(--text-primary)',
+};
+
+const subPanelStyle: React.CSSProperties = {
+  background: 'var(--bg-surface)',
+  border: '1px solid var(--border-subtle)',
+  borderRadius: '10px',
+  padding: '0.85rem 1rem',
+};
+
+const inputStyle: React.CSSProperties = {
+  background: 'var(--bg-surface)',
+  color: 'var(--text-primary)',
+  border: '1px solid var(--border-subtle)',
+  borderRadius: '8px',
+  padding: '0.5rem 0.75rem',
+  fontSize: '0.875rem',
+};
+
+function fmtEtb(val?: number): string {
+  return `ETB ${Number(val || 0).toLocaleString('en-US', { maximumFractionDigits: 2 })}`;
+}
 
 export function AdvancedReportingPage() {
   const [activeTab, setActiveTab] = useState<'dashboard' | 'analytics' | 'templates' | 'export'>('dashboard');
-  const [salesData, setSalesData] = useState<any>(null);
-  const [inventoryData, setInventoryData] = useState<any>(null);
-  const [qualityData, setQualityData] = useState<any>(null);
-  const [financialData, setFinancialData] = useState<any>(null);
-  const [roastingData, setRoastingData] = useState<any>(null);
-  const [templates, setTemplates] = useState<any[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [message, setMessage] = useState('');
+  const [salesData, setSalesData] = useState<SalesWidgetData | null>(null);
+  const [inventoryData, setInventoryData] = useState<InventoryWidgetData | null>(null);
+  const [qualityData, setQualityData] = useState<QualityWidgetData | null>(null);
+  const [financialData, setFinancialData] = useState<FinancialWidgetData | null>(null);
+  const [roastingData, setRoastingData] = useState<RoastingWidgetData | null>(null);
+  const [templates, setTemplates] = useState<ReportTemplate[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [exporting, setExporting] = useState<string | null>(null);
+  const [banner, setBanner] = useState<{ type: 'error' | 'success'; text: string } | null>(null);
   const [dateRange, setDateRange] = useState({ from: '', to: '' });
   const [selectedTemplate, setSelectedTemplate] = useState('executive-summary');
 
-  const loadDashboard = async () => {
+  const loadDashboard = useCallback(async (from?: string, to?: string) => {
     setLoading(true);
+    setBanner(null);
     try {
-      const response = await api.get('/reporting/dashboard');
-      if (response.data.success) {
-        const data = response.data.data;
-        setSalesData(data.widgets.find((w: any) => w.type === 'sales_analytics')?.data);
-        setInventoryData(data.widgets.find((w: any) => w.type === 'inventory_analytics')?.data);
-        setQualityData(data.widgets.find((w: any) => w.type === 'quality_analytics')?.data);
-        setFinancialData(data.widgets.find((w: any) => w.type === 'financial_analytics')?.data);
-        setRoastingData(data.widgets.find((w: any) => w.type === 'roasting_analytics')?.data);
-      }
-    } catch (error) {
-      setMessage('Failed to load dashboard');
-      console.error(error);
+      const params: Record<string, string> = {};
+      if (from) params.fromDate = from;
+      if (to) params.toDate = to;
+
+      const response = await api.get('/reporting/dashboard', { params });
+      const payload = response.data?.data ?? response.data;
+      const widgets: DashboardWidget[] = Array.isArray(payload?.widgets) ? payload.widgets : [];
+
+      setSalesData((widgets.find((w) => w.type === 'sales_analytics')?.data as SalesWidgetData) ?? null);
+      setInventoryData((widgets.find((w) => w.type === 'inventory_analytics')?.data as InventoryWidgetData) ?? null);
+      setQualityData((widgets.find((w) => w.type === 'quality_analytics')?.data as QualityWidgetData) ?? null);
+      setFinancialData((widgets.find((w) => w.type === 'financial_analytics')?.data as FinancialWidgetData) ?? null);
+      setRoastingData((widgets.find((w) => w.type === 'roasting_analytics')?.data as RoastingWidgetData) ?? null);
+    } catch (error: unknown) {
+      const err = error as { response?: { data?: { message?: string } }; message?: string };
+      setBanner({
+        type: 'error',
+        text: err?.response?.data?.message || err?.message || 'Failed to load reporting dashboard',
+      });
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
 
-  const loadTemplates = async () => {
+  const loadTemplates = useCallback(async () => {
     try {
       const response = await api.get('/reporting/templates');
-      if (response.data.success) {
-        setTemplates(response.data.data.templates);
+      const payload = response.data?.data ?? response.data;
+      if (Array.isArray(payload?.templates)) {
+        setTemplates(payload.templates);
       }
     } catch (error) {
-      console.error(error);
+      console.error('Failed to load report templates:', error);
     }
-  };
+  }, []);
 
   useEffect(() => {
     loadDashboard();
     loadTemplates();
-  }, []);
+  }, [loadDashboard, loadTemplates]);
 
   const handleExport = async (reportType: string) => {
+    setExporting(reportType);
+    setBanner(null);
     try {
-      const data =
-        reportType === 'sales'
-          ? salesData
-          : reportType === 'inventory'
-            ? inventoryData
-            : reportType === 'quality'
-              ? qualityData
-              : financialData;
+      const dataMap: Record<string, unknown> = {
+        sales: salesData,
+        inventory: inventoryData,
+        quality: qualityData,
+        financial: financialData,
+        roasting: roastingData,
+      };
 
       const response = await api.post('/reporting/export', {
         reportType,
-        data,
+        data: dataMap[reportType] || undefined,
+        fromDate: dateRange.from || undefined,
+        toDate: dateRange.to || undefined,
       });
 
-      if (response.data.success) {
-        const csv = response.data.data.csv;
-        const filename = response.data.data.filename;
-        const link = document.createElement('a');
-        link.href = 'data:text/csv;charset=utf-8,' + encodeURIComponent(csv);
-        link.download = filename;
-        link.click();
-        setMessage('Report exported successfully');
+      const payload = response.data?.data ?? response.data;
+      const csv = payload?.csv;
+      const filename = payload?.filename || `report-${reportType}.csv`;
+      if (!csv) {
+        throw new Error('Empty CSV returned by server');
       }
-    } catch (error) {
-      setMessage('Failed to export report');
-      console.error(error);
+
+      const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = filename;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      URL.revokeObjectURL(url);
+
+      setBanner({ type: 'success', text: `${reportType.toUpperCase()} report exported (${filename})` });
+    } catch (error: unknown) {
+      const err = error as { response?: { data?: { message?: string } }; message?: string };
+      setBanner({
+        type: 'error',
+        text: err?.response?.data?.message || err?.message || 'Failed to export report',
+      });
+    } finally {
+      setExporting(null);
     }
   };
 
-  const handleDateRangeChange = (field: string, value: string) => {
-    setDateRange((prev) => ({ ...prev, [field]: value }));
-  };
-
   return (
-    <div style={{ padding: '2rem' }}>
-      <div style={{ marginBottom: '2rem' }}>
-        <h1 style={{ fontSize: '1.875rem', fontWeight: 'bold', marginBottom: '0.5rem' }}>
-          📊 Advanced Reporting & Business Intelligence
-        </h1>
-        <p style={{ color: '#666', fontSize: '0.875rem' }}>
-          Comprehensive analytics, custom dashboards, and report generation
-        </p>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
+      {/* Header */}
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '1rem' }}>
+        <div>
+          <h2 style={{ margin: 0, fontSize: '1.35rem', fontWeight: 700, color: 'var(--text-primary)' }}>
+            📈 Advanced Reporting & Business Intelligence
+          </h2>
+          <p style={{ margin: '0.25rem 0 0', fontSize: '0.85rem', color: 'var(--text-secondary)' }}>
+            Real-time cross-module analytics, date-filtered KPIs, and CSV executive exports
+          </p>
+        </div>
+
+        <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', flexWrap: 'wrap' }}>
+          <input
+            type="date"
+            aria-label="Filter from date"
+            value={dateRange.from}
+            onChange={(e) => setDateRange((p) => ({ ...p, from: e.target.value }))}
+            style={inputStyle}
+          />
+          <span style={{ color: 'var(--text-secondary)', fontSize: '0.8rem' }}>to</span>
+          <input
+            type="date"
+            aria-label="Filter to date"
+            value={dateRange.to}
+            onChange={(e) => setDateRange((p) => ({ ...p, to: e.target.value }))}
+            style={inputStyle}
+          />
+          <button
+            type="button"
+            onClick={() => loadDashboard(dateRange.from, dateRange.to)}
+            disabled={loading}
+            style={{
+              padding: '0.5rem 1rem',
+              borderRadius: '8px',
+              border: '1px solid rgba(139, 92, 246, 0.45)',
+              background: 'rgba(139, 92, 246, 0.18)',
+              color: '#ddd6fe',
+              fontWeight: 600,
+              cursor: 'pointer',
+            }}
+          >
+            {loading ? 'Refreshing...' : '↻ Refresh'}
+          </button>
+        </div>
       </div>
 
-      {message && (
+      {/* Status Banner */}
+      {banner && (
         <div
+          role="alert"
           style={{
-            padding: '1rem',
-            marginBottom: '1.5rem',
-            borderRadius: '0.5rem',
-            backgroundColor: message.includes('Failed') ? '#fee2e2' : '#ecfdf5',
-            borderLeft: `4px solid ${message.includes('Failed') ? '#dc2626' : '#10b981'}`,
-            color: message.includes('Failed') ? '#991b1b' : '#065f46',
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            gap: '1rem',
+            padding: '0.85rem 1rem',
+            borderRadius: '10px',
+            background: banner.type === 'error' ? 'rgba(239, 68, 68, 0.12)' : 'rgba(16, 185, 129, 0.12)',
+            border: `1px solid ${banner.type === 'error' ? 'rgba(239, 68, 68, 0.35)' : 'rgba(16, 185, 129, 0.35)'}`,
+            color: banner.type === 'error' ? '#fca5a5' : '#6ee7b7',
+            fontSize: '0.875rem',
           }}
         >
-          {message}
+          <span>{banner.text}</span>
+          <button
+            type="button"
+            onClick={() => setBanner(null)}
+            style={{ background: 'transparent', border: 'none', color: 'inherit', cursor: 'pointer', fontWeight: 700 }}
+          >
+            ✕
+          </button>
         </div>
       )}
 
       {/* Tabs */}
-      <div style={{ marginBottom: '2rem', borderBottom: '1px solid #e5e7eb' }}>
-        <div style={{ display: 'flex', gap: '1rem' }}>
-          {(['dashboard', 'analytics', 'templates', 'export'] as const).map((tab) => (
+      <div style={{ display: 'flex', gap: '0.5rem', borderBottom: '1px solid var(--border-subtle)', paddingBottom: '0.5rem', flexWrap: 'wrap' }}>
+        {([
+          { id: 'dashboard', label: '📈 Dashboard' },
+          { id: 'analytics', label: '📊 Breakdowns' },
+          { id: 'templates', label: '📋 Templates' },
+          { id: 'export', label: '💾 Export CSV' },
+        ] as const).map((t) => {
+          const active = activeTab === t.id;
+          return (
             <button
-              key={tab}
-              onClick={() => setActiveTab(tab)}
+              key={t.id}
+              type="button"
+              onClick={() => setActiveTab(t.id)}
               style={{
-                padding: '0.75rem 1.5rem',
-                borderBottom: activeTab === tab ? '2px solid #3b82f6' : 'none',
-                backgroundColor: 'transparent',
-                border: 'none',
+                padding: '0.55rem 1.1rem',
+                borderRadius: '8px',
+                border: active ? '1px solid rgba(59, 130, 246, 0.5)' : '1px solid transparent',
+                background: active ? 'rgba(59, 130, 246, 0.18)' : 'transparent',
+                color: active ? '#93c5fd' : 'var(--text-secondary)',
+                fontWeight: active ? 700 : 500,
                 cursor: 'pointer',
-                textTransform: 'capitalize',
-                fontWeight: activeTab === tab ? 'bold' : 'normal',
-                color: activeTab === tab ? '#3b82f6' : '#666',
+                fontSize: '0.875rem',
               }}
             >
-              {tab === 'dashboard' && '📈 Dashboard'}
-              {tab === 'analytics' && '📊 Analytics'}
-              {tab === 'templates' && '📋 Templates'}
-              {tab === 'export' && '💾 Export'}
+              {t.label}
             </button>
-          ))}
-        </div>
+          );
+        })}
       </div>
 
       {/* Dashboard Tab */}
       {activeTab === 'dashboard' && (
-        <div>
-          {loading ? (
-            <div style={{ textAlign: 'center', padding: '2rem' }}>Loading...</div>
-          ) : (
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1.5rem' }}>
-              {/* Sales Analytics Card */}
-              {salesData && (
-                <div
-                  style={{
-                    padding: '1.5rem',
-                    border: '1px solid #e5e7eb',
-                    borderRadius: '0.5rem',
-                    backgroundColor: '#f9fafb',
-                  }}
-                >
-                  <h3 style={{ fontSize: '1rem', fontWeight: 'bold', marginBottom: '1rem' }}>
-                    📈 Sales Analytics
-                  </h3>
-                  <div>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '0.5rem' }}>
-                      <span>Total Revenue:</span>
-                      <strong>ETB {salesData.totalRevenue?.toLocaleString() || 0}</strong>
-                    </div>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '0.5rem' }}>
-                      <span>Total Orders:</span>
-                      <strong>{salesData.totalOrders}</strong>
-                    </div>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '0.5rem' }}>
-                      <span>Avg Order Value:</span>
-                      <strong>ETB {salesData.avgOrderValue?.toLocaleString() || 0}</strong>
-                    </div>
-                    <hr style={{ margin: '1rem 0' }} />
-                    <p style={{ fontSize: '0.875rem', fontWeight: '500', marginBottom: '0.5rem' }}>Order Status:</p>
-                    <div style={{ fontSize: '0.8rem', color: '#666' }}>
-                      <div>Draft: {salesData.ordersByStatus?.draft || 0}</div>
-                      <div>Confirmed: {salesData.ordersByStatus?.confirmed || 0}</div>
-                      <div>In Production: {salesData.ordersByStatus?.inProduction || 0}</div>
-                      <div>Delivered: {salesData.ordersByStatus?.delivered || 0}</div>
-                    </div>
+        loading ? (
+          <div style={{ ...cardStyle, textAlign: 'center', padding: '3rem', color: 'var(--text-secondary)' }}>
+            Loading live analytics across Sales, Inventory, Quality, Finance & Roasting...
+          </div>
+        ) : (
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(310px, 1fr))', gap: '1.15rem' }}>
+            {salesData && (
+              <div style={cardStyle}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.9rem' }}>
+                  <h3 style={{ margin: 0, fontSize: '1rem', fontWeight: 700 }}>📈 Sales Analytics</h3>
+                  <button
+                    type="button"
+                    onClick={() => handleExport('sales')}
+                    style={{ fontSize: '0.75rem', color: '#93c5fd', background: 'transparent', border: 'none', cursor: 'pointer' }}
+                  >
+                    CSV ↗
+                  </button>
+                </div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem', fontSize: '0.875rem' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                    <span style={{ color: 'var(--text-secondary)' }}>Total Revenue:</span>
+                    <strong>{fmtEtb(salesData.totalRevenue)}</strong>
+                  </div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                    <span style={{ color: 'var(--text-secondary)' }}>Total Orders:</span>
+                    <strong>{salesData.totalOrders}</strong>
+                  </div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                    <span style={{ color: 'var(--text-secondary)' }}>Avg Order Value:</span>
+                    <strong>{fmtEtb(salesData.avgOrderValue)}</strong>
                   </div>
                 </div>
-              )}
+                <div style={{ ...subPanelStyle, marginTop: '0.85rem', display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.4rem', fontSize: '0.78rem', color: 'var(--text-secondary)' }}>
+                  <span>Draft: <strong style={{ color: 'var(--text-primary)' }}>{salesData.ordersByStatus?.draft ?? 0}</strong></span>
+                  <span>Confirmed: <strong style={{ color: 'var(--text-primary)' }}>{salesData.ordersByStatus?.confirmed ?? 0}</strong></span>
+                  <span>Production: <strong style={{ color: '#c4b5fd' }}>{salesData.ordersByStatus?.inProduction ?? 0}</strong></span>
+                  <span>Packed/Transit: <strong style={{ color: '#67e8f9' }}>{salesData.ordersByStatus?.packed ?? 0}</strong></span>
+                  <span>Delivered: <strong style={{ color: '#6ee7b7' }}>{salesData.ordersByStatus?.delivered ?? 0}</strong></span>
+                  <span>Cancelled: <strong style={{ color: '#fda4af' }}>{salesData.ordersByStatus?.cancelled ?? 0}</strong></span>
+                </div>
+              </div>
+            )}
 
-              {/* Inventory Analytics Card */}
-              {inventoryData && (
-                <div
-                  style={{
-                    padding: '1.5rem',
-                    border: '1px solid #e5e7eb',
-                    borderRadius: '0.5rem',
-                    backgroundColor: '#f9fafb',
-                  }}
-                >
-                  <h3 style={{ fontSize: '1rem', fontWeight: 'bold', marginBottom: '1rem' }}>
-                    📦 Inventory Analytics
-                  </h3>
-                  <div>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '0.5rem' }}>
-                      <span>Total Stock:</span>
-                      <strong>{inventoryData.totalStockKg?.toFixed(2)}kg</strong>
-                    </div>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '0.5rem' }}>
-                      <span>Reserved:</span>
-                      <strong>{inventoryData.reservedKg?.toFixed(2)}kg</strong>
-                    </div>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '0.5rem' }}>
-                      <span>Available:</span>
-                      <strong style={{ color: '#10b981' }}>{inventoryData.availableKg?.toFixed(2)}kg</strong>
-                    </div>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '1rem' }}>
-                      <span>Low Stock Items:</span>
-                      <strong style={{ color: inventoryData.lowStockCount > 0 ? '#dc2626' : '#10b981' }}>
-                        {inventoryData.lowStockCount}
-                      </strong>
-                    </div>
+            {inventoryData && (
+              <div style={cardStyle}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.9rem' }}>
+                  <h3 style={{ margin: 0, fontSize: '1rem', fontWeight: 700 }}>📦 Inventory Analytics</h3>
+                  <button
+                    type="button"
+                    onClick={() => handleExport('inventory')}
+                    style={{ fontSize: '0.75rem', color: '#93c5fd', background: 'transparent', border: 'none', cursor: 'pointer' }}
+                  >
+                    CSV ↗
+                  </button>
+                </div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem', fontSize: '0.875rem' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                    <span style={{ color: 'var(--text-secondary)' }}>Total Active Stock:</span>
+                    <strong>{Number(inventoryData.totalStockKg || 0).toFixed(2)} kg</strong>
+                  </div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                    <span style={{ color: 'var(--text-secondary)' }}>Reserved:</span>
+                    <strong style={{ color: '#fcd34d' }}>{Number(inventoryData.reservedKg || 0).toFixed(2)} kg</strong>
+                  </div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                    <span style={{ color: 'var(--text-secondary)' }}>Available:</span>
+                    <strong style={{ color: '#34d399' }}>{Number(inventoryData.availableKg || 0).toFixed(2)} kg</strong>
+                  </div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                    <span style={{ color: 'var(--text-secondary)' }}>Active Lots:</span>
+                    <strong>{inventoryData.totalLots ?? 0}</strong>
+                  </div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                    <span style={{ color: 'var(--text-secondary)' }}>Low Stock Items (&lt;100 kg):</span>
+                    <strong style={{ color: inventoryData.lowStockCount > 0 ? '#f87171' : '#34d399' }}>
+                      {inventoryData.lowStockCount}
+                    </strong>
                   </div>
                 </div>
-              )}
+              </div>
+            )}
 
-              {/* Quality Analytics Card */}
-              {qualityData && (
-                <div
-                  style={{
-                    padding: '1.5rem',
-                    border: '1px solid #e5e7eb',
-                    borderRadius: '0.5rem',
-                    backgroundColor: '#f9fafb',
-                  }}
-                >
-                  <h3 style={{ fontSize: '1rem', fontWeight: 'bold', marginBottom: '1rem' }}>
-                    ✓ Quality Analytics
-                  </h3>
-                  <div>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '0.5rem' }}>
-                      <span>Total Inspections:</span>
-                      <strong>{qualityData.totalInspections}</strong>
-                    </div>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '0.5rem' }}>
-                      <span>Passed:</span>
-                      <strong style={{ color: '#10b981' }}>{qualityData.passedCount}</strong>
-                    </div>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '0.5rem' }}>
-                      <span>Rejected:</span>
-                      <strong style={{ color: '#dc2626' }}>{qualityData.rejectedCount}</strong>
-                    </div>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '0.5rem' }}>
-                      <span>Pass Rate:</span>
-                      <strong>{qualityData.passRate}%</strong>
-                    </div>
-                    <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                      <span>Avg Defects:</span>
-                      <strong>{qualityData.avgDefects}</strong>
-                    </div>
+            {qualityData && (
+              <div style={cardStyle}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.9rem' }}>
+                  <h3 style={{ margin: 0, fontSize: '1rem', fontWeight: 700 }}>🔬 Quality Analytics</h3>
+                  <button
+                    type="button"
+                    onClick={() => handleExport('quality')}
+                    style={{ fontSize: '0.75rem', color: '#93c5fd', background: 'transparent', border: 'none', cursor: 'pointer' }}
+                  >
+                    CSV ↗
+                  </button>
+                </div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem', fontSize: '0.875rem' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                    <span style={{ color: 'var(--text-secondary)' }}>Total Inspections:</span>
+                    <strong>{qualityData.totalInspections}</strong>
+                  </div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                    <span style={{ color: 'var(--text-secondary)' }}>Passed:</span>
+                    <strong style={{ color: '#34d399' }}>{qualityData.passedCount}</strong>
+                  </div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                    <span style={{ color: 'var(--text-secondary)' }}>Rejected:</span>
+                    <strong style={{ color: '#f87171' }}>{qualityData.rejectedCount}</strong>
+                  </div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                    <span style={{ color: 'var(--text-secondary)' }}>Pass Rate:</span>
+                    <strong>{qualityData.passRate}%</strong>
+                  </div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                    <span style={{ color: 'var(--text-secondary)' }}>Avg Defects:</span>
+                    <strong>{qualityData.avgDefects}</strong>
                   </div>
                 </div>
-              )}
+              </div>
+            )}
 
-              {/* Financial Analytics Card */}
-              {financialData && (
-                <div
-                  style={{
-                    padding: '1.5rem',
-                    border: '1px solid #e5e7eb',
-                    borderRadius: '0.5rem',
-                    backgroundColor: '#f9fafb',
-                  }}
-                >
-                  <h3 style={{ fontSize: '1rem', fontWeight: 'bold', marginBottom: '1rem' }}>
-                    💰 Financial Analytics
-                  </h3>
-                  <div>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '0.5rem' }}>
-                      <span>Revenue:</span>
-                      <strong>ETB {financialData.totalRevenue?.toLocaleString() || 0}</strong>
-                    </div>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '0.5rem' }}>
-                      <span>Collected:</span>
-                      <strong>ETB {financialData.totalCollected?.toLocaleString() || 0}</strong>
-                    </div>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '0.5rem' }}>
-                      <span>Expenses:</span>
-                      <strong>ETB {financialData.totalExpenses?.toLocaleString() || 0}</strong>
-                    </div>
-                    <hr style={{ margin: '0.5rem 0' }} />
-                    <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '0.5rem' }}>
-                      <span>Net Profit:</span>
-                      <strong style={{ color: financialData.netProfit > 0 ? '#10b981' : '#dc2626' }}>
-                        ETB {financialData.netProfit?.toLocaleString() || 0}
-                      </strong>
-                    </div>
-                    <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                      <span>Profit Margin:</span>
-                      <strong>{financialData.profitMargin}%</strong>
-                    </div>
-                  </div>
+            {financialData && (
+              <div style={cardStyle}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.9rem' }}>
+                  <h3 style={{ margin: 0, fontSize: '1rem', fontWeight: 700 }}>💰 Financial Analytics</h3>
+                  <button
+                    type="button"
+                    onClick={() => handleExport('financial')}
+                    style={{ fontSize: '0.75rem', color: '#93c5fd', background: 'transparent', border: 'none', cursor: 'pointer' }}
+                  >
+                    CSV ↗
+                  </button>
                 </div>
-              )}
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem', fontSize: '0.875rem' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                    <span style={{ color: 'var(--text-secondary)' }}>Order Revenue:</span>
+                    <strong>{fmtEtb(financialData.totalRevenue)}</strong>
+                  </div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                    <span style={{ color: 'var(--text-secondary)' }}>Collected Cash:</span>
+                    <strong style={{ color: '#34d399' }}>{fmtEtb(financialData.totalCollected)}</strong>
+                  </div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                    <span style={{ color: 'var(--text-secondary)' }}>Approved Expenses:</span>
+                    <strong style={{ color: '#fbbf24' }}>{fmtEtb(financialData.totalExpenses)}</strong>
+                  </div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', borderTop: '1px solid var(--border-subtle)', paddingTop: '0.45rem', marginTop: '0.15rem' }}>
+                    <span style={{ color: 'var(--text-secondary)' }}>Net Margin Estimate:</span>
+                    <strong style={{ color: financialData.netProfit >= 0 ? '#34d399' : '#f87171' }}>
+                      {fmtEtb(financialData.netProfit)} ({financialData.profitMargin}%)
+                    </strong>
+                  </div>
+                  {financialData.paymentStatus && (
+                    <div style={{ fontSize: '0.78rem', color: 'var(--text-secondary)', marginTop: '0.2rem' }}>
+                      Invoices: {financialData.paymentStatus.paid ?? 0} Paid · {financialData.paymentStatus.unpaid ?? 0} Open · {financialData.paymentStatus.overdue ?? 0} Overdue
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
 
-              {/* Roasting Analytics Card */}
-              {roastingData && (
-                <div
-                  style={{
-                    padding: '1.5rem',
-                    border: '1px solid #e5e7eb',
-                    borderRadius: '0.5rem',
-                    backgroundColor: '#f9fafb',
-                  }}
-                >
-                  <h3 style={{ fontSize: '1rem', fontWeight: 'bold', marginBottom: '1rem' }}>
-                    🔥 Roasting Performance
-                  </h3>
-                  <div>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '0.5rem' }}>
-                      <span>Total Jobs:</span>
-                      <strong>{roastingData.totalJobs}</strong>
-                    </div>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '0.5rem' }}>
-                      <span>Completed:</span>
-                      <strong style={{ color: '#10b981' }}>{roastingData.completedJobs}</strong>
-                    </div>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '0.5rem' }}>
-                      <span>Failed:</span>
-                      <strong style={{ color: '#dc2626' }}>{roastingData.failedJobs}</strong>
-                    </div>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '0.5rem' }}>
-                      <span>Completion Rate:</span>
-                      <strong>{roastingData.completionRate}%</strong>
-                    </div>
-                    <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                      <span>Avg Yield:</span>
-                      <strong>{roastingData.avgYieldPercent}%</strong>
-                    </div>
+            {roastingData && (
+              <div style={cardStyle}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.9rem' }}>
+                  <h3 style={{ margin: 0, fontSize: '1rem', fontWeight: 700 }}>🔥 Roasting Performance</h3>
+                  <button
+                    type="button"
+                    onClick={() => handleExport('roasting')}
+                    style={{ fontSize: '0.75rem', color: '#93c5fd', background: 'transparent', border: 'none', cursor: 'pointer' }}
+                  >
+                    CSV ↗
+                  </button>
+                </div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem', fontSize: '0.875rem' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                    <span style={{ color: 'var(--text-secondary)' }}>Total Jobs:</span>
+                    <strong>{roastingData.totalJobs}</strong>
+                  </div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                    <span style={{ color: 'var(--text-secondary)' }}>Completed:</span>
+                    <strong style={{ color: '#34d399' }}>{roastingData.completedJobs}</strong>
+                  </div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                    <span style={{ color: 'var(--text-secondary)' }}>Cancelled:</span>
+                    <strong style={{ color: '#f87171' }}>{roastingData.failedJobs}</strong>
+                  </div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                    <span style={{ color: 'var(--text-secondary)' }}>Completion Rate:</span>
+                    <strong>{roastingData.completionRate}%</strong>
+                  </div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                    <span style={{ color: 'var(--text-secondary)' }}>Average Yield:</span>
+                    <strong style={{ color: '#fcd34d' }}>{roastingData.avgYieldPercent}%</strong>
                   </div>
                 </div>
-              )}
-            </div>
-          )}
-        </div>
+              </div>
+            )}
+          </div>
+        )
       )}
 
-      {/* Analytics Tab */}
+      {/* Breakdowns Tab */}
       {activeTab === 'analytics' && (
-        <div style={{ maxWidth: '1000px' }}>
-          <div style={{ marginBottom: '1.5rem', display: 'flex', gap: '1rem' }}>
-            <div>
-              <label style={{ display: 'block', fontSize: '0.875rem', marginBottom: '0.25rem' }}>From Date</label>
-              <input
-                type="date"
-                value={dateRange.from}
-                onChange={(e) => handleDateRangeChange('from', e.target.value)}
-                style={{ padding: '0.5rem', border: '1px solid #d1d5db', borderRadius: '0.375rem' }}
-              />
-            </div>
-            <div>
-              <label style={{ display: 'block', fontSize: '0.875rem', marginBottom: '0.25rem' }}>To Date</label>
-              <input
-                type="date"
-                value={dateRange.to}
-                onChange={(e) => handleDateRangeChange('to', e.target.value)}
-                style={{ padding: '0.5rem', border: '1px solid #d1d5db', borderRadius: '0.375rem' }}
-              />
-            </div>
-            <div style={{ alignSelf: 'flex-end' }}>
-              <button
-                onClick={loadDashboard}
-                style={{
-                  padding: '0.5rem 1rem',
-                  backgroundColor: '#3b82f6',
-                  color: 'white',
-                  border: 'none',
-                  borderRadius: '0.375rem',
-                  cursor: 'pointer',
-                }}
-              >
-                Refresh
-              </button>
-            </div>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: '1.15rem' }}>
+          <div style={cardStyle}>
+            <h3 style={{ marginTop: 0, fontSize: '1rem', fontWeight: 700 }}>🏆 Top Customers by Revenue</h3>
+            {salesData?.topCustomers?.length ? (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem' }}>
+                {salesData.topCustomers.map((c) => (
+                  <div key={c.name} style={{ ...subPanelStyle, display: 'flex', justifyContent: 'space-between', fontSize: '0.875rem' }}>
+                    <span>{c.name}</span>
+                    <strong style={{ color: '#a78bfa' }}>{fmtEtb(c.total)}</strong>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <p style={{ color: 'var(--text-secondary)', fontSize: '0.875rem' }}>No customer orders in selected period.</p>
+            )}
           </div>
 
-          <div
-            style={{
-              padding: '1.5rem',
-              border: '1px solid #e5e7eb',
-              borderRadius: '0.5rem',
-              backgroundColor: '#f9fafb',
-            }}
-          >
-            <h3 style={{ fontSize: '1.125rem', fontWeight: 'bold', marginBottom: '1rem' }}>
-              Available Analytics Modules
-            </h3>
-            <ul
-              style={{
-                display: 'grid',
-                gridTemplateColumns: '1fr 1fr',
-                gap: '1rem',
-                listStyle: 'none',
-                padding: 0,
-              }}
-            >
-              <li style={{ padding: '1rem', backgroundColor: 'white', border: '1px solid #e5e7eb', borderRadius: '0.375rem' }}>
-                <strong>Sales Analytics</strong>
-                <p style={{ fontSize: '0.875rem', color: '#666', marginTop: '0.25rem' }}>
-                  Revenue trends, order status, top customers, product performance
-                </p>
-              </li>
-              <li style={{ padding: '1rem', backgroundColor: 'white', border: '1px solid #e5e7eb', borderRadius: '0.375rem' }}>
-                <strong>Inventory Analytics</strong>
-                <p style={{ fontSize: '0.875rem', color: '#666', marginTop: '0.25rem' }}>
-                  Stock levels, warehouse distribution, low stock alerts, reservations
-                </p>
-              </li>
-              <li style={{ padding: '1rem', backgroundColor: 'white', border: '1px solid #e5e7eb', borderRadius: '0.375rem' }}>
-                <strong>Quality Analytics</strong>
-                <p style={{ fontSize: '0.875rem', color: '#666', marginTop: '0.25rem' }}>
-                  Pass rates, defect analysis, grade distribution, inspection trends
-                </p>
-              </li>
-              <li style={{ padding: '1rem', backgroundColor: 'white', border: '1px solid #e5e7eb', borderRadius: '0.375rem' }}>
-                <strong>Financial Analytics</strong>
-                <p style={{ fontSize: '0.875rem', color: '#666', marginTop: '0.25rem' }}>
-                  Revenue, expenses, profit margin, cash flow, financial ratios
-                </p>
-              </li>
-              <li style={{ padding: '1rem', backgroundColor: 'white', border: '1px solid #e5e7eb', borderRadius: '0.375rem' }}>
-                <strong>Roasting Performance</strong>
-                <p style={{ fontSize: '0.875rem', color: '#666', marginTop: '0.25rem' }}>
-                  Job completion, yield analysis, batch performance, efficiency metrics
-                </p>
-              </li>
-              <li style={{ padding: '1rem', backgroundColor: 'white', border: '1px solid #e5e7eb', borderRadius: '0.375rem' }}>
-                <strong>Custom Dashboards</strong>
-                <p style={{ fontSize: '0.875rem', color: '#666', marginTop: '0.25rem' }}>
-                  Personalized widgets, drag-and-drop layout, real-time updates
-                </p>
-              </li>
-            </ul>
+          <div style={cardStyle}>
+            <h3 style={{ marginTop: 0, fontSize: '1rem', fontWeight: 700 }}>☕ Top Origins by Sales</h3>
+            {salesData?.topOrigins?.length ? (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem' }}>
+                {salesData.topOrigins.map((o) => (
+                  <div key={o.name} style={{ ...subPanelStyle, display: 'flex', justifyContent: 'space-between', fontSize: '0.875rem' }}>
+                    <span>{o.name}</span>
+                    <strong style={{ color: '#67e8f9' }}>{fmtEtb(o.total)}</strong>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <p style={{ color: 'var(--text-secondary)', fontSize: '0.875rem' }}>No origin sales line items in selected period.</p>
+            )}
+          </div>
+
+          <div style={cardStyle}>
+            <h3 style={{ marginTop: 0, fontSize: '1rem', fontWeight: 700 }}>🏬 Available Stock by Warehouse</h3>
+            {inventoryData?.stockByWarehouse && Object.keys(inventoryData.stockByWarehouse).length > 0 ? (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem' }}>
+                {Object.entries(inventoryData.stockByWarehouse).map(([wh, kg]) => (
+                  <div key={wh} style={{ ...subPanelStyle, display: 'flex', justifyContent: 'space-between', fontSize: '0.875rem' }}>
+                    <span>{wh}</span>
+                    <strong style={{ color: '#34d399' }}>{Number(kg).toFixed(2)} kg</strong>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <p style={{ color: 'var(--text-secondary)', fontSize: '0.875rem' }}>No active warehouse inventory lots.</p>
+            )}
           </div>
         </div>
       )}
 
       {/* Templates Tab */}
       {activeTab === 'templates' && (
-        <div>
-          <div style={{ marginBottom: '1.5rem' }}>
-            <h3 style={{ fontSize: '1.125rem', fontWeight: 'bold', marginBottom: '1rem' }}>
-              Available Report Templates
-            </h3>
-            <div
-              style={{
-                display: 'grid',
-                gridTemplateColumns: '1fr 1fr',
-                gap: '1rem',
-              }}
-            >
-              {templates.map((template) => (
-                <div
-                  key={template.id}
-                  style={{
-                    padding: '1.5rem',
-                    border: selectedTemplate === template.id ? '2px solid #3b82f6' : '1px solid #e5e7eb',
-                    borderRadius: '0.5rem',
-                    backgroundColor: selectedTemplate === template.id ? '#eff6ff' : '#f9fafb',
-                    cursor: 'pointer',
-                  }}
-                  onClick={() => setSelectedTemplate(template.id)}
-                >
-                  <h4 style={{ fontWeight: 'bold', marginBottom: '0.5rem' }}>{template.name}</h4>
-                  <p style={{ fontSize: '0.875rem', color: '#666', marginBottom: '1rem' }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(290px, 1fr))', gap: '1rem' }}>
+          {templates.map((template) => {
+            const isSelected = selectedTemplate === template.id;
+            return (
+              <div
+                key={template.id}
+                onClick={() => setSelectedTemplate(template.id)}
+                style={{
+                  ...cardStyle,
+                  border: isSelected ? '1px solid #3b82f6' : '1px solid var(--border-subtle)',
+                  background: isSelected ? 'rgba(59, 130, 246, 0.1)' : 'var(--bg-card)',
+                  cursor: 'pointer',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  justifyContent: 'space-between',
+                  gap: '0.75rem',
+                }}
+              >
+                <div>
+                  <h4 style={{ margin: '0 0 0.4rem', fontSize: '1rem', fontWeight: 700 }}>{template.name}</h4>
+                  <p style={{ margin: '0 0 0.75rem', fontSize: '0.85rem', color: 'var(--text-secondary)' }}>
                     {template.description}
                   </p>
-                  <div style={{ fontSize: '0.75rem', color: '#999' }}>
+                  <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>
                     <strong>Fields:</strong> {template.fields.join(', ')}
                   </div>
                 </div>
-              ))}
-            </div>
-          </div>
-
-          <div
-            style={{
-              padding: '1.5rem',
-              border: '1px solid #e5e7eb',
-              borderRadius: '0.5rem',
-              backgroundColor: '#f9fafb',
-            }}
-          >
-            <h3 style={{ fontSize: '1.125rem', fontWeight: 'bold', marginBottom: '1rem' }}>
-              Custom Dashboard Builder
-            </h3>
-            <p style={{ color: '#666', marginBottom: '1rem' }}>
-              Build personalized dashboards by selecting widgets and arranging them according to your needs.
-            </p>
-            <ul style={{ color: '#666', listStyle: 'disc', listStylePosition: 'inside' }}>
-              <li>Drag-and-drop widget arrangement</li>
-              <li>Real-time data updates every 5 minutes</li>
-              <li>Save custom layouts</li>
-              <li>Share dashboards with team members</li>
-              <li>Export dashboard views as PDF or PNG</li>
-            </ul>
-          </div>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleExport(template.exportType || 'sales');
+                  }}
+                  style={{
+                    alignSelf: 'flex-start',
+                    padding: '0.45rem 0.9rem',
+                    borderRadius: '8px',
+                    border: '1px solid rgba(59, 130, 246, 0.45)',
+                    background: 'rgba(59, 130, 246, 0.18)',
+                    color: '#93c5fd',
+                    fontWeight: 600,
+                    fontSize: '0.8rem',
+                    cursor: 'pointer',
+                  }}
+                >
+                  Export Template CSV →
+                </button>
+              </div>
+            );
+          })}
         </div>
       )}
 
       {/* Export Tab */}
       {activeTab === 'export' && (
-        <div style={{ maxWidth: '800px' }}>
-          <div
-            style={{
-              padding: '2rem',
-              border: '1px solid #e5e7eb',
-              borderRadius: '0.5rem',
-              backgroundColor: '#f9fafb',
-            }}
-          >
-            <h3 style={{ fontSize: '1.125rem', fontWeight: 'bold', marginBottom: '1.5rem' }}>
-              Export Reports
-            </h3>
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1rem' }}>
-              {[
-                { type: 'sales', label: 'Sales Report', icon: '📈' },
-                { type: 'inventory', label: 'Inventory Report', icon: '📦' },
-                { type: 'quality', label: 'Quality Report', icon: '✓' },
-                { type: 'financial', label: 'Financial Report', icon: '💰' },
-              ].map((report) => (
-                <button
-                  key={report.type}
-                  onClick={() => handleExport(report.type)}
-                  style={{
-                    padding: '1.5rem',
-                    backgroundColor: '#f3f4f6',
-                    border: '1px solid #d1d5db',
-                    borderRadius: '0.375rem',
-                    cursor: 'pointer',
-                    textAlign: 'center',
-                    transition: 'all 0.2s',
-                  }}
-                  onMouseOver={(e) => {
-                    (e.target as HTMLElement).style.backgroundColor = '#e5e7eb';
-                  }}
-                  onMouseOut={(e) => {
-                    (e.target as HTMLElement).style.backgroundColor = '#f3f4f6';
-                  }}
-                >
-                  <div style={{ fontSize: '1.5rem', marginBottom: '0.5rem' }}>{report.icon}</div>
-                  <div style={{ fontWeight: '500' }}>{report.label}</div>
-                  <div style={{ fontSize: '0.75rem', color: '#666', marginTop: '0.5rem' }}>Export as CSV</div>
-                </button>
-              ))}
-            </div>
-
-            <div style={{ marginTop: '2rem', padding: '1rem', backgroundColor: 'white', borderRadius: '0.375rem' }}>
-              <h4 style={{ fontWeight: '500', marginBottom: '0.5rem' }}>Export Features</h4>
-              <ul style={{ listStyle: 'disc', listStylePosition: 'inside', fontSize: '0.875rem', color: '#666' }}>
-                <li>CSV format for Excel compatibility</li>
-                <li>Automatic filename with timestamp</li>
-                <li>Include all detailed metrics</li>
-                <li>Data filtering by date range</li>
-                <li>Recurring automated exports (Pro feature)</li>
-              </ul>
-            </div>
+        <div style={{ ...cardStyle, maxWidth: '820px' }}>
+          <h3 style={{ margin: '0 0 1rem', fontSize: '1.05rem', fontWeight: 700 }}>Export Analytical Reports (CSV)</h3>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: '1rem' }}>
+            {[
+              { type: 'sales', label: 'Sales Report', icon: '📈' },
+              { type: 'inventory', label: 'Inventory Report', icon: '📦' },
+              { type: 'quality', label: 'Quality Report', icon: '🔬' },
+              { type: 'financial', label: 'Financial Report', icon: '💰' },
+              { type: 'roasting', label: 'Roasting Report', icon: '🔥' },
+            ].map((report) => (
+              <button
+                key={report.type}
+                type="button"
+                disabled={exporting === report.type}
+                onClick={() => handleExport(report.type)}
+                style={{
+                  ...subPanelStyle,
+                  textAlign: 'center',
+                  cursor: 'pointer',
+                  color: 'var(--text-primary)',
+                  padding: '1.25rem',
+                }}
+              >
+                <div style={{ fontSize: '1.5rem', marginBottom: '0.45rem' }}>{report.icon}</div>
+                <div style={{ fontWeight: 700 }}>{report.label}</div>
+                <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', marginTop: '0.35rem' }}>
+                  {exporting === report.type ? 'Generating CSV...' : 'Download CSV'}
+                </div>
+              </button>
+            ))}
           </div>
         </div>
       )}

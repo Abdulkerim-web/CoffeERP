@@ -133,8 +133,8 @@ export declare class CompanyController {
         name: string;
         createdAt: Date;
         updatedAt: Date;
-        logoUrl: string | null;
         isDefault: boolean;
+        logoUrl: string | null;
         headerText: string | null;
         footerText: string | null;
         showCompanyInfo: boolean;
@@ -151,8 +151,8 @@ export declare class CompanyController {
         name: string;
         createdAt: Date;
         updatedAt: Date;
-        logoUrl: string | null;
         isDefault: boolean;
+        logoUrl: string | null;
         headerText: string | null;
         footerText: string | null;
         showCompanyInfo: boolean;
@@ -169,8 +169,8 @@ export declare class CompanyController {
         name: string;
         createdAt: Date;
         updatedAt: Date;
-        logoUrl: string | null;
         isDefault: boolean;
+        logoUrl: string | null;
         headerText: string | null;
         footerText: string | null;
         showCompanyInfo: boolean;
@@ -187,8 +187,8 @@ export declare class CompanyController {
         name: string;
         createdAt: Date;
         updatedAt: Date;
-        logoUrl: string | null;
         isDefault: boolean;
+        logoUrl: string | null;
         headerText: string | null;
         footerText: string | null;
         showCompanyInfo: boolean;

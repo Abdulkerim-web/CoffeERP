@@ -67,18 +67,85 @@ model Approval {
 }
 
 model AttendanceRecord {
-  id        String    @id @default(uuid())
-  userId    String
-  date      DateTime
-  status    String
-  checkIn   DateTime?
-  checkOut  DateTime?
-  notes     String?
-  createdAt DateTime  @default(now())
-  users     User      @relation(fields: [userId], references: [id])
+  id                  String    @id @default(uuid())
+  userId              String
+  shiftId             String?
+  date                DateTime
+  status              String
+  workMode            String    @default("ONSITE")
+  checkIn             DateTime?
+  checkOut            DateTime?
+  breakStart          DateTime?
+  breakEnd            DateTime?
+  totalBreakMinutes   Int       @default(0)
+  workedMinutes       Int       @default(0)
+  overtimeMinutes     Int       @default(0)
+  lateMinutes         Int       @default(0)
+  earlyLeaveMinutes   Int       @default(0)
+  locationLabel       String?
+  source              String    @default("WEB")
+  markedById          String?
+  notes               String?
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @default(now()) @updatedAt
+
+  users               User      @relation(fields: [userId], references: [id])
+  shift               WorkShift? @relation(fields: [shiftId], references: [id], onDelete: SetNull)
+  correction_requests AttendanceCorrectionRequest[]
 
   @@unique([userId, date])
+  @@index([date])
+  @@index([status])
   @@map("attendance_records")
+}
+
+model WorkShift {
+  id                 String             @id @default(uuid())
+  code               String             @unique
+  name               String             @unique
+  startTime          String             @default("08:00")
+  endTime            String             @default("17:00")
+  graceMinutes       Int                @default(15)
+  breakMinutes       Int                @default(60)
+  workingDays        Int[]              @default([1, 2, 3, 4, 5, 6])
+  color              String             @default("#6366f1")
+  isDefault          Boolean            @default(false)
+  isActive           Boolean            @default(true)
+  createdAt          DateTime           @default(now())
+  updatedAt          DateTime           @updatedAt
+
+  users              User[]
+  attendance_records AttendanceRecord[]
+
+  @@map("work_shifts")
+}
+
+model AttendanceCorrectionRequest {
+  id                 String            @id @default(uuid())
+  requestNo          String            @unique
+  userId             String
+  attendanceRecordId String?
+  date               DateTime
+  requestedStatus    String            @default("PRESENT")
+  requestedWorkMode  String            @default("ONSITE")
+  requestedCheckIn   DateTime?
+  requestedCheckOut  DateTime?
+  reason             String
+  status             ApprovalStatus    @default(PENDING)
+  reviewedById       String?
+  reviewedAt         DateTime?
+  reviewNotes        String?
+  createdAt          DateTime          @default(now())
+  updatedAt          DateTime          @updatedAt
+
+  user               User              @relation("CorrectionEmployee", fields: [userId], references: [id])
+  reviewer           User?             @relation("CorrectionReviewer", fields: [reviewedById], references: [id], onDelete: SetNull)
+  attendance_record  AttendanceRecord? @relation(fields: [attendanceRecordId], references: [id], onDelete: SetNull)
+
+  @@index([userId])
+  @@index([status])
+  @@index([date])
+  @@map("attendance_correction_requests")
 }
 
 model AuditLog {
@@ -1360,6 +1427,12 @@ model User {
   roasted_handovers_received                               RoastedCoffeeHandover[]           @relation("RoastedHandoverStorekeeper")
   roasted_handovers_returned                               RoastedCoffeeHandover[]           @relation("RoastedHandoverReturnedBy")
   roasted_handovers_resubmitted                            RoastedCoffeeHandover[]           @relation("RoastedHandoverResubmittedBy")
+  shiftId                                                  String?
+  annualLeaveAllowance                                     Int                               @default(20)
+  sickLeaveAllowance                                       Int                               @default(10)
+  shift                                                    WorkShift?                        @relation(fields: [shiftId], references: [id], onDelete: SetNull)
+  attendance_correction_requests                           AttendanceCorrectionRequest[]     @relation("CorrectionEmployee")
+  attendance_corrections_reviewed                          AttendanceCorrectionRequest[]     @relation("CorrectionReviewer")
 
   @@map("users")
 }

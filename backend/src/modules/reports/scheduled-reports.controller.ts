@@ -15,8 +15,9 @@ import { RolesGuard } from '../../common/guards/roles.guard';
 import { Roles } from '../../common/decorators/roles.decorator';
 import { PrismaService } from '../../prisma/prisma.service';
 import { PaginationDto } from '../../common/dto/pagination.dto';
+import { CreateScheduledReportDto, UpdateScheduledReportDto } from './dto/scheduled-reports.dto';
 
-@Controller('api/v1/scheduled-reports')
+@Controller({ path: 'scheduled-reports', version: '1' })
 @UseGuards(JwtAuthGuard, RolesGuard)
 export class ScheduledReportsController {
   constructor(
@@ -38,6 +39,36 @@ export class ScheduledReportsController {
     };
   }
 
+  // Static sub-route MUST appear before :id so Nest/Express never treats 'history' as an ID.
+  @Get('history/all')
+  @Roles('GENERAL_MANAGER', 'OPERATIONS_MANAGER', 'ACCOUNTANT')
+  async getReportHistory(@Query() query: PaginationDto) {
+    const page = query.page || 1;
+    const limit = query.limit || 20;
+    const skip = (page - 1) * limit;
+
+    const [history, total] = await Promise.all([
+      this.prisma.reportHistory.findMany({
+        orderBy: { generatedAt: 'desc' },
+        skip,
+        take: limit,
+      }),
+      this.prisma.reportHistory.count(),
+    ]);
+
+    return {
+      success: true,
+      data: history,
+      meta: {
+        total,
+        page,
+        limit,
+        totalPages: Math.ceil(total / limit),
+      },
+      message: 'Report history retrieved successfully',
+    };
+  }
+
   @Get(':id')
   @Roles('GENERAL_MANAGER', 'OPERATIONS_MANAGER', 'ACCOUNTANT')
   async getScheduledReport(@Param('id') id: string) {
@@ -54,7 +85,7 @@ export class ScheduledReportsController {
 
   @Post()
   @Roles('GENERAL_MANAGER', 'OPERATIONS_MANAGER')
-  async createScheduledReport(@Body() createDto: any) {
+  async createScheduledReport(@Body() createDto: CreateScheduledReportDto) {
     const report = await this.prisma.scheduledReport.create({
       data: createDto,
     });
@@ -68,7 +99,10 @@ export class ScheduledReportsController {
 
   @Patch(':id')
   @Roles('GENERAL_MANAGER', 'OPERATIONS_MANAGER')
-  async updateScheduledReport(@Param('id') id: string, @Body() updateDto: any) {
+  async updateScheduledReport(
+    @Param('id') id: string,
+    @Body() updateDto: UpdateScheduledReportDto,
+  ) {
     const report = await this.prisma.scheduledReport.update({
       where: { id },
       data: updateDto,
@@ -102,35 +136,6 @@ export class ScheduledReportsController {
     return {
       success: true,
       message: 'Report generation initiated successfully',
-    };
-  }
-
-  @Get('history/all')
-  @Roles('GENERAL_MANAGER', 'OPERATIONS_MANAGER', 'ACCOUNTANT')
-  async getReportHistory(@Query() query: PaginationDto) {
-    const page = query.page || 1;
-    const limit = query.limit || 20;
-    const skip = (page - 1) * limit;
-
-    const [history, total] = await Promise.all([
-      this.prisma.reportHistory.findMany({
-        orderBy: { generatedAt: 'desc' },
-        skip,
-        take: limit,
-      }),
-      this.prisma.reportHistory.count(),
-    ]);
-
-    return {
-      success: true,
-      data: history,
-      meta: {
-        total,
-        page,
-        limit,
-        totalPages: Math.ceil(total / limit),
-      },
-      message: 'Report history retrieved successfully',
     };
   }
 }

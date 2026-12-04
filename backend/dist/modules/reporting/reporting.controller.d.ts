@@ -1,11 +1,11 @@
-import { ReportingService } from './reporting.service';
 import { AuditService } from '../audit/audit.service';
+import { DashboardQueryDto, ExportReportDto, ReportingFilterDto } from './dto/reporting.dto';
+import { ReportingService } from './reporting.service';
 export declare class ReportingController {
     private readonly reportingService;
     private readonly auditService;
-    private readonly logger;
     constructor(reportingService: ReportingService, auditService: AuditService);
-    getSalesAnalytics(fromDate?: string, toDate?: string, customerId?: string, user?: any): Promise<{
+    getSalesAnalytics(query: ReportingFilterDto): Promise<{
         success: boolean;
         data: {
             totalRevenue: number;
@@ -19,52 +19,48 @@ export declare class ReportingController {
                 delivered: number;
                 cancelled: number;
             };
-            topCustomers: any[];
-            topOrigins: any[];
+            topCustomers: {
+                name: string;
+                total: number;
+            }[];
+            topOrigins: {
+                name: string;
+                total: number;
+            }[];
             period: {
                 from: Date;
                 to: Date;
             };
         };
         message: string;
-        error?: undefined;
-    } | {
-        success: boolean;
-        error: string;
-        message: string;
-        data?: undefined;
     }>;
-    getInventoryAnalytics(user?: any): Promise<{
+    getInventoryAnalytics(): Promise<{
         success: boolean;
         data: {
             totalStockKg: number;
             reservedKg: number;
             availableKg: number;
+            totalLots: number;
             lowStockCount: number;
             lowStockItems: {
-                lotNo: any;
-                origin: any;
-                warehouse: any;
-                availableKg: any;
+                lotNo: string;
+                origin: string;
+                warehouse: string;
+                availableKg: number;
             }[];
             stockByOrigin: Record<string, number>;
             stockByWarehouse: Record<string, number>;
             stockByGrade: Record<string, number>;
         };
         message: string;
-        error?: undefined;
-    } | {
-        success: boolean;
-        error: string;
-        message: string;
-        data?: undefined;
     }>;
-    getQualityAnalytics(fromDate?: string, toDate?: string, user?: any): Promise<{
+    getQualityAnalytics(query: ReportingFilterDto): Promise<{
         success: boolean;
         data: {
             totalInspections: number;
             passedCount: number;
             rejectedCount: number;
+            pendingCount: number;
             passRate: string;
             avgDefects: string;
             gradeDistribution: Record<string, number>;
@@ -74,14 +70,8 @@ export declare class ReportingController {
             };
         };
         message: string;
-        error?: undefined;
-    } | {
-        success: boolean;
-        error: string;
-        message: string;
-        data?: undefined;
     }>;
-    getFinancialAnalytics(fromDate?: string, toDate?: string, user?: any): Promise<{
+    getFinancialAnalytics(query: ReportingFilterDto): Promise<{
         success: boolean;
         data: {
             totalRevenue: number;
@@ -101,19 +91,14 @@ export declare class ReportingController {
             };
         };
         message: string;
-        error?: undefined;
-    } | {
-        success: boolean;
-        error: string;
-        message: string;
-        data?: undefined;
     }>;
-    getRoastingAnalytics(fromDate?: string, toDate?: string, user?: any): Promise<{
+    getRoastingAnalytics(query: ReportingFilterDto): Promise<{
         success: boolean;
         data: {
             totalJobs: number;
             completedJobs: number;
             failedJobs: number;
+            totalBatches: number;
             completionRate: string;
             avgYieldPercent: string;
             period: {
@@ -122,14 +107,8 @@ export declare class ReportingController {
             };
         };
         message: string;
-        error?: undefined;
-    } | {
-        success: boolean;
-        error: string;
-        message: string;
-        data?: undefined;
     }>;
-    getDashboard(dashboardId?: string, user?: any): Promise<{
+    getDashboard(query: DashboardQueryDto): Promise<{
         success: boolean;
         data: {
             dashboardId: string;
@@ -148,8 +127,14 @@ export declare class ReportingController {
                         delivered: number;
                         cancelled: number;
                     };
-                    topCustomers: any[];
-                    topOrigins: any[];
+                    topCustomers: {
+                        name: string;
+                        total: number;
+                    }[];
+                    topOrigins: {
+                        name: string;
+                        total: number;
+                    }[];
                     period: {
                         from: Date;
                         to: Date;
@@ -162,12 +147,13 @@ export declare class ReportingController {
                     totalStockKg: number;
                     reservedKg: number;
                     availableKg: number;
+                    totalLots: number;
                     lowStockCount: number;
                     lowStockItems: {
-                        lotNo: any;
-                        origin: any;
-                        warehouse: any;
-                        availableKg: any;
+                        lotNo: string;
+                        origin: string;
+                        warehouse: string;
+                        availableKg: number;
                     }[];
                     stockByOrigin: Record<string, number>;
                     stockByWarehouse: Record<string, number>;
@@ -180,6 +166,7 @@ export declare class ReportingController {
                     totalInspections: number;
                     passedCount: number;
                     rejectedCount: number;
+                    pendingCount: number;
                     passRate: string;
                     avgDefects: string;
                     gradeDistribution: Record<string, number>;
@@ -215,6 +202,7 @@ export declare class ReportingController {
                     totalJobs: number;
                     completedJobs: number;
                     failedJobs: number;
+                    totalBatches: number;
                     completionRate: string;
                     avgYieldPercent: string;
                     period: {
@@ -226,29 +214,14 @@ export declare class ReportingController {
             lastUpdated: Date;
         };
         message: string;
-        error?: undefined;
-    } | {
-        success: boolean;
-        error: string;
-        message: string;
-        data?: undefined;
     }>;
-    exportReport(body: {
-        reportType: string;
-        data: any;
-    }, user?: any): Promise<{
+    exportReport(body: ExportReportDto, userId?: string): Promise<{
         success: boolean;
         data: {
             csv: string;
             filename: string;
         };
         message: string;
-        error?: undefined;
-    } | {
-        success: boolean;
-        error: string;
-        message: string;
-        data?: undefined;
     }>;
     getDashboardConfig(): Promise<{
         success: boolean;
@@ -272,6 +245,7 @@ export declare class ReportingController {
                 name: string;
                 description: string;
                 fields: string[];
+                exportType: string;
             }[];
         };
         message: string;

@@ -17,6 +17,7 @@ exports.EncryptionController = void 0;
 const openapi = require("@nestjs/swagger");
 const common_1 = require("@nestjs/common");
 const client_1 = require("@prisma/client");
+const class_validator_1 = require("class-validator");
 const jwt_auth_guard_1 = require("../../common/guards/jwt-auth.guard");
 const roles_guard_1 = require("../../common/guards/roles.guard");
 const roles_decorator_1 = require("../../common/decorators/roles.decorator");
@@ -25,12 +26,49 @@ const encryption_service_1 = require("./encryption.service");
 const audit_service_1 = require("../audit/audit.service");
 class EncryptPayloadDto {
 }
+__decorate([
+    (0, class_validator_1.IsString)(),
+    (0, class_validator_1.IsNotEmpty)(),
+    __metadata("design:type", String)
+], EncryptPayloadDto.prototype, "data", void 0);
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsString)(),
+    __metadata("design:type", String)
+], EncryptPayloadDto.prototype, "context", void 0);
 class DecryptPayloadDto {
 }
+__decorate([
+    (0, class_validator_1.IsString)(),
+    (0, class_validator_1.IsNotEmpty)(),
+    __metadata("design:type", String)
+], DecryptPayloadDto.prototype, "ciphertext", void 0);
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsString)(),
+    __metadata("design:type", String)
+], DecryptPayloadDto.prototype, "context", void 0);
 class MaskDataDto {
 }
+__decorate([
+    (0, class_validator_1.IsString)(),
+    (0, class_validator_1.IsNotEmpty)(),
+    __metadata("design:type", String)
+], MaskDataDto.prototype, "data", void 0);
+__decorate([
+    (0, class_validator_1.IsString)(),
+    (0, class_validator_1.IsIn)(['email', 'phone', 'card', 'identifier']),
+    __metadata("design:type", String)
+], MaskDataDto.prototype, "type", void 0);
 class GenerateTokenDto {
 }
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsInt)(),
+    (0, class_validator_1.Min)(8),
+    (0, class_validator_1.Max)(256),
+    __metadata("design:type", Number)
+], GenerateTokenDto.prototype, "length", void 0);
 let EncryptionController = EncryptionController_1 = class EncryptionController {
     constructor(encryptionService, auditService) {
         this.encryptionService = encryptionService;
@@ -42,9 +80,9 @@ let EncryptionController = EncryptionController_1 = class EncryptionController {
             const ciphertext = this.encryptionService.encrypt(payload.data);
             await this.auditService.log({
                 userId: user.id,
-                action: 'ENCRYPT',
-                entityType: 'encryption',
-                details: JSON.stringify({
+                action: client_1.AuditAction.CREATE,
+                entityType: 'encryption:encrypt',
+                notes: JSON.stringify({
                     dataLength: payload.data.length,
                     context: payload.context,
                 }),
@@ -69,9 +107,9 @@ let EncryptionController = EncryptionController_1 = class EncryptionController {
             const plaintext = this.encryptionService.decrypt(payload.ciphertext);
             await this.auditService.log({
                 userId: user.id,
-                action: 'DECRYPT',
-                entityType: 'encryption',
-                details: JSON.stringify({
+                action: client_1.AuditAction.EXPORT,
+                entityType: 'encryption:decrypt',
+                notes: JSON.stringify({
                     context: payload.context,
                 }),
             });
@@ -111,9 +149,9 @@ let EncryptionController = EncryptionController_1 = class EncryptionController {
             }
             await this.auditService.log({
                 userId: user.id,
-                action: 'MASK',
-                entityType: 'encryption',
-                details: JSON.stringify({
+                action: client_1.AuditAction.UPDATE,
+                entityType: 'encryption:mask',
+                notes: JSON.stringify({
                     type: payload.type,
                 }),
             });
@@ -137,9 +175,9 @@ let EncryptionController = EncryptionController_1 = class EncryptionController {
             const token = this.encryptionService.generateSecureToken(payload.length || 32);
             await this.auditService.log({
                 userId: user.id,
-                action: 'GENERATE_TOKEN',
-                entityType: 'encryption',
-                details: JSON.stringify({
+                action: client_1.AuditAction.CREATE,
+                entityType: 'encryption:token',
+                notes: JSON.stringify({
                     tokenLength: payload.length || 32,
                 }),
             });
@@ -278,7 +316,7 @@ __decorate([
     __metadata("design:returntype", Promise)
 ], EncryptionController.prototype, "getKeyRotationInfo", null);
 exports.EncryptionController = EncryptionController = EncryptionController_1 = __decorate([
-    (0, common_1.Controller)('api/v1/encryption'),
+    (0, common_1.Controller)({ path: 'encryption', version: '1' }),
     (0, common_1.UseGuards)(jwt_auth_guard_1.JwtAuthGuard, roles_guard_1.RolesGuard),
     __metadata("design:paramtypes", [encryption_service_1.EncryptionService,
         audit_service_1.AuditService])

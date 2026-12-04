@@ -13,10 +13,22 @@ interface ModalProps {
 }
 
 export default function Modal({ open, onClose, title, children, maxWidth, width, icon }: ModalProps) {
+  React.useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, onClose]);
+
   if (!open) return null;
   const w = maxWidth ?? width ?? 480;
   return (
     <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={title}
       style={{ position:'fixed', inset:0, background:'rgba(0,0,0,0.75)', display:'flex', alignItems:'center', justifyContent:'center', zIndex:1000, padding:24 }}
       onClick={e => { if (e.target === e.currentTarget) onClose(); }}
     >
@@ -25,7 +37,7 @@ export default function Modal({ open, onClose, title, children, maxWidth, width,
           <h2 style={{ margin:0, fontSize:'1.1rem', color:'var(--text-primary)', fontWeight:800 }}>
             {icon && <span style={{ marginRight:8 }}>{icon}</span>}{title}
           </h2>
-          <button onClick={onClose} style={{ background:'none', border:'none', fontSize:20, cursor:'pointer', color:'var(--text-muted)', lineHeight:1, padding:4 }}>✕</button>
+          <button type="button" aria-label="Close modal" onClick={onClose} style={{ background:'none', border:'none', fontSize:20, cursor:'pointer', color:'var(--text-muted)', lineHeight:1, padding:4 }}>✕</button>
         </div>
         {children}
       </div>
@@ -70,6 +82,13 @@ const badgeMap: Record<string,{bg:string;text:string}> = {
   AWAITING_ACCEPTANCE: { bg:'rgba(14,165,233,.15)', text:'#0ea5e9' },
   QUARANTINED:  { bg:'rgba(239,68,68,.2)',    text:'#ef4444' },
   RETURNED:     { bg:'rgba(239,68,68,.15)',   text:'#f43f5e' },
+  PRESENT:      { bg:'rgba(16,185,129,.18)',  text:'#10b981' },
+  LATE:         { bg:'rgba(245,158,11,.18)',  text:'#f59e0b' },
+  REMOTE:       { bg:'rgba(6,182,212,.18)',   text:'#06b6d4' },
+  HALF_DAY:     { bg:'rgba(168,85,247,.18)',  text:'#a855f7' },
+  ON_LEAVE:     { bg:'rgba(99,102,241,.18)',  text:'#818cf8' },
+  ABSENT:       { bg:'rgba(244,63,94,.18)',   text:'#f43f5e' },
+  HOLIDAY:      { bg:'rgba(59,130,246,.18)',  text:'#3b82f6' },
 };
 
 export function Badge({ status }: { status: string }) {

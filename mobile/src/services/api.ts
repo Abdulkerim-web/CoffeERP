@@ -102,6 +102,10 @@ export function detectMetroBackendOrigin(): string | null {
   return resolveMetroBackendOrigin(collectMetroHostCandidates(), 3000);
 }
 
+// Production backend URL — used when EXPO_PUBLIC_API_URL env var is not injected
+// (e.g. local Gradle builds where eas.json env vars are not available at bundle time).
+const PRODUCTION_BACKEND_URL = 'https://coffeerp-5uaj.onrender.com';
+
 export function getDefaultServerOrigin(): string {
   const envUrl = process.env.EXPO_PUBLIC_API_URL;
   if (envUrl && envUrl.trim()) {
@@ -118,16 +122,18 @@ export function getDefaultServerOrigin(): string {
     return 'http://localhost:3000';
   }
 
-  const metroOrigin = detectMetroBackendOrigin();
-  if (metroOrigin) {
-    return metroOrigin;
+  // In a release APK built locally, Metro's scriptURL resolves to
+  // "index.android.bundle" (not a real host), so skip Metro detection
+  // in release mode and fall through to the production URL.
+  if (__DEV__) {
+    const metroOrigin = detectMetroBackendOrigin();
+    if (metroOrigin) {
+      return metroOrigin;
+    }
   }
 
-  if (Platform.OS === 'android') {
-    return 'http://10.0.2.2:3000';
-  }
-
-  return 'http://localhost:3000';
+  // Default: use the live production backend for all release builds.
+  return PRODUCTION_BACKEND_URL;
 }
 
 let activeOrigin = getDefaultServerOrigin();

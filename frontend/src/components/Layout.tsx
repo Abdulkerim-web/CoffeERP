@@ -54,6 +54,7 @@ const NAV_STOREKEEPER = [
   {
     section: 'SYSTEM',
     links: [
+      { to: '/hr',            icon: '🕒', label: 'My Attendance & Leave' },
       { to: '/notifications',   icon: '🔔', label: 'Notifications' },
     ],
   },
@@ -78,6 +79,7 @@ const NAV_QC = [
   {
     section: 'SYSTEM',
     links: [
+      { to: '/hr',              icon: '🕒', label: 'My Attendance & Leave' },
       { to: '/notifications',   icon: '🔔', label: 'Notifications' },
     ],
   },
@@ -93,6 +95,7 @@ const NAV_DRIVER = [
   {
     section: 'SYSTEM',
     links: [
+      { to: '/hr',            icon: '🕒', label: 'My Attendance & Leave' },
       { to: '/notifications', icon: '🔔', label: 'Notifications' },
     ],
   },
@@ -117,6 +120,7 @@ const NAV_ROASTER = [
   {
     section: 'SYSTEM',
     links: [
+      { to: '/hr',                icon: '🕒', label: 'My Attendance & Leave' },
       { to: '/notifications',     icon: '🔔', label: 'Notifications' },
     ],
   },
@@ -128,6 +132,7 @@ const NAV_ACCOUNTANT = [
     links: [
       { to: '/notifications', icon: '🔔', label: 'Notifications' },
       { to: '/finance',       icon: '💼', label: 'Finance' },
+      { to: '/hr',            icon: '🕒', label: 'Attendance & Leave' },
       { to: '/orders',        icon: '📋', label: 'Orders (View Only)' },
     ],
   },
@@ -257,7 +262,7 @@ function getTitle(pathname: string) {
     '/delivery':     'Delivery Management',
     '/banking':      'Banking & Transactions',
     '/payroll':      'Payroll Management',
-    '/hr':           'HR · Leave & Attendance',
+    '/hr':           'HR · Smart Attendance & Leave',
     '/audit':          'Audit Trail',
     '/yield-loss':     '📉 Yield Loss Tracking',
     '/bi-dashboard':    '📊 BI Dashboard',

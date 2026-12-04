@@ -1,14 +1,15 @@
 import { PrismaService } from '../../prisma/prisma.service';
+export interface DateRangeFilter {
+    fromDate?: Date;
+    toDate?: Date;
+    customerId?: string;
+}
 export declare class ReportingService {
     private readonly prisma;
     private readonly logger;
     constructor(prisma: PrismaService);
-    getSalesAnalytics(filter: {
-        fromDate?: Date;
-        toDate?: Date;
-        customerId?: string;
-        originId?: string;
-    }): Promise<{
+    private buildDateRangeWhere;
+    getSalesAnalytics(filter: DateRangeFilter): Promise<{
         totalRevenue: number;
         totalOrders: number;
         avgOrderValue: number;
@@ -20,8 +21,14 @@ export declare class ReportingService {
             delivered: number;
             cancelled: number;
         };
-        topCustomers: any[];
-        topOrigins: any[];
+        topCustomers: {
+            name: string;
+            total: number;
+        }[];
+        topOrigins: {
+            name: string;
+            total: number;
+        }[];
         period: {
             from: Date;
             to: Date;
@@ -31,12 +38,13 @@ export declare class ReportingService {
         totalStockKg: number;
         reservedKg: number;
         availableKg: number;
+        totalLots: number;
         lowStockCount: number;
         lowStockItems: {
-            lotNo: any;
-            origin: any;
-            warehouse: any;
-            availableKg: any;
+            lotNo: string;
+            origin: string;
+            warehouse: string;
+            availableKg: number;
         }[];
         stockByOrigin: Record<string, number>;
         stockByWarehouse: Record<string, number>;
@@ -49,6 +57,7 @@ export declare class ReportingService {
         totalInspections: number;
         passedCount: number;
         rejectedCount: number;
+        pendingCount: number;
         passRate: string;
         avgDefects: string;
         gradeDistribution: Record<string, number>;
@@ -84,6 +93,7 @@ export declare class ReportingService {
         totalJobs: number;
         completedJobs: number;
         failedJobs: number;
+        totalBatches: number;
         completionRate: string;
         avgYieldPercent: string;
         period: {
@@ -91,7 +101,10 @@ export declare class ReportingService {
             to: Date;
         };
     }>;
-    getDashboardData(dashboardId: string): Promise<{
+    getDashboardData(dashboardId: string, filter?: {
+        fromDate?: Date;
+        toDate?: Date;
+    }): Promise<{
         dashboardId: string;
         widgets: ({
             id: string;
@@ -108,8 +121,14 @@ export declare class ReportingService {
                     delivered: number;
                     cancelled: number;
                 };
-                topCustomers: any[];
-                topOrigins: any[];
+                topCustomers: {
+                    name: string;
+                    total: number;
+                }[];
+                topOrigins: {
+                    name: string;
+                    total: number;
+                }[];
                 period: {
                     from: Date;
                     to: Date;
@@ -122,12 +141,13 @@ export declare class ReportingService {
                 totalStockKg: number;
                 reservedKg: number;
                 availableKg: number;
+                totalLots: number;
                 lowStockCount: number;
                 lowStockItems: {
-                    lotNo: any;
-                    origin: any;
-                    warehouse: any;
-                    availableKg: any;
+                    lotNo: string;
+                    origin: string;
+                    warehouse: string;
+                    availableKg: number;
                 }[];
                 stockByOrigin: Record<string, number>;
                 stockByWarehouse: Record<string, number>;
@@ -140,6 +160,7 @@ export declare class ReportingService {
                 totalInspections: number;
                 passedCount: number;
                 rejectedCount: number;
+                pendingCount: number;
                 passRate: string;
                 avgDefects: string;
                 gradeDistribution: Record<string, number>;
@@ -175,6 +196,7 @@ export declare class ReportingService {
                 totalJobs: number;
                 completedJobs: number;
                 failedJobs: number;
+                totalBatches: number;
                 completionRate: string;
                 avgYieldPercent: string;
                 period: {
@@ -185,13 +207,14 @@ export declare class ReportingService {
         })[];
         lastUpdated: Date;
     }>;
-    exportReportCsv(reportType: string, data: any): Promise<string>;
-    private _getTopItems;
-    private _getTopOrigins;
-    private _groupByOrigin;
-    private _groupByWarehouse;
-    private _groupByGrade;
-    private _generateSalesCsv;
-    private _generateInventoryCsv;
-    private _generateQualityCsv;
+    exportReportCsv(reportType: string, providedData?: Record<string, any>, filter?: {
+        fromDate?: Date;
+        toDate?: Date;
+    }): Promise<string>;
+    private aggregateTopCustomers;
+    private aggregateTopOrigins;
+    private groupWeightByOrigin;
+    private groupWeightByWarehouse;
+    private groupCountByGrade;
+    private toCsv;
 }

@@ -117,10 +117,10 @@ export declare class GeneralMaterialsService {
         bankAccountId: string | null;
         unitOfMeasure: string;
         submittedById: string;
+        paymentStatus: string;
         purchaseNo: string;
         supplierName: string | null;
         totalCost: Prisma.Decimal;
-        paymentStatus: string;
         documentPath: string | null;
         documentName: string | null;
     }>;
@@ -178,9 +178,9 @@ export declare class GeneralMaterialsService {
             bankAccountId: string | null;
             unitOfMeasure: string;
             submittedById: string;
+            paymentStatus: string;
             purchaseNo: string;
             supplierName: string | null;
-            paymentStatus: string;
             documentPath: string | null;
             documentName: string | null;
         }[];
@@ -240,10 +240,10 @@ export declare class GeneralMaterialsService {
         bankAccountId: string | null;
         unitOfMeasure: string;
         submittedById: string;
+        paymentStatus: string;
         purchaseNo: string;
         supplierName: string | null;
         totalCost: Prisma.Decimal;
-        paymentStatus: string;
         documentPath: string | null;
         documentName: string | null;
     }) | null>;
@@ -266,10 +266,10 @@ export declare class GeneralMaterialsService {
         bankAccountId: string | null;
         unitOfMeasure: string;
         submittedById: string;
+        paymentStatus: string;
         purchaseNo: string;
         supplierName: string | null;
         totalCost: Prisma.Decimal;
-        paymentStatus: string;
         documentPath: string | null;
         documentName: string | null;
     }>;

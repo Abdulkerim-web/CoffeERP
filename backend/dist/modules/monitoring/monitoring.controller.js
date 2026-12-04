@@ -34,7 +34,8 @@ let MonitoringController = class MonitoringController {
         };
     }
     async getMetricsHistory(minutes = '60') {
-        const minutesBack = Math.min(1440, Math.max(1, parseInt(minutes, 10)));
+        const parsedMinutes = parseInt(minutes, 10);
+        const minutesBack = Math.min(1440, Math.max(1, Number.isFinite(parsedMinutes) ? parsedMinutes : 60));
         const data = await this.monitoringService.getSystemMetrics(minutesBack);
         return {
             success: true,
@@ -47,7 +48,8 @@ let MonitoringController = class MonitoringController {
         };
     }
     async getPerformanceSummary(hours = '24') {
-        const hoursBack = Math.min(168, Math.max(1, parseInt(hours, 10)));
+        const parsedHours = parseInt(hours, 10);
+        const hoursBack = Math.min(168, Math.max(1, Number.isFinite(parsedHours) ? parsedHours : 24));
         const data = await this.monitoringService.getPerformanceSummary(hoursBack);
         return {
             success: true,
@@ -59,7 +61,8 @@ let MonitoringController = class MonitoringController {
         };
     }
     async getErrorTrends(hours = '24') {
-        const hoursBack = Math.min(168, Math.max(1, parseInt(hours, 10)));
+        const parsedHours = parseInt(hours, 10);
+        const hoursBack = Math.min(168, Math.max(1, Number.isFinite(parsedHours) ? parsedHours : 24));
         const data = await this.monitoringService.getErrorTrends(hoursBack);
         return {
             success: true,
@@ -72,7 +75,8 @@ let MonitoringController = class MonitoringController {
         };
     }
     async getUserAnalytics(hours = '24') {
-        const hoursBack = Math.min(168, Math.max(1, parseInt(hours, 10)));
+        const parsedHours = parseInt(hours, 10);
+        const hoursBack = Math.min(168, Math.max(1, Number.isFinite(parsedHours) ? parsedHours : 24));
         const data = await this.monitoringService.getUserAnalytics(hoursBack);
         return {
             success: true,
@@ -198,7 +202,7 @@ __decorate([
 exports.MonitoringController = MonitoringController = __decorate([
     (0, swagger_1.ApiTags)('Monitoring'),
     (0, swagger_1.ApiBearerAuth)(),
-    (0, common_1.Controller)('api/v1/monitoring'),
+    (0, common_1.Controller)({ path: 'monitoring', version: '1' }),
     __metadata("design:paramtypes", [monitoring_service_1.MonitoringService])
 ], MonitoringController);
 //# sourceMappingURL=monitoring.controller.js.map

@@ -189,7 +189,7 @@ export default function App() {
         <Route path="delivery" element={<RestrictRoles blocked={['HEAD_ROASTER', 'ACCOUNTANT']}><DeliveryPage /></RestrictRoles>} />
         <Route path="banking" element={<RestrictRoles blocked={['HEAD_ROASTER']}><BankingPage /></RestrictRoles>} />
         <Route path="payroll" element={<RestrictRoles blocked={['HEAD_ROASTER']}><PayrollPage /></RestrictRoles>} />
-        <Route path="hr" element={<RestrictRoles blocked={['HEAD_ROASTER', 'ACCOUNTANT']}><HrPage /></RestrictRoles>} />
+        <Route path="hr" element={<RestrictRoles blocked={['CUSTOMER', 'SUPPLIER']}><HrPage /></RestrictRoles>} />
         <Route path="audit" element={<RestrictRoles blocked={['HEAD_ROASTER', 'ACCOUNTANT']}><AuditPage /></RestrictRoles>} />
         <Route path="notifications" element={<NotificationsPage />} />
         <Route path="payments" element={<RestrictRoles blocked={['HEAD_ROASTER']}><PaymentsPage /></RestrictRoles>} />

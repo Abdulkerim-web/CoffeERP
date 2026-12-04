@@ -1,6 +1,7 @@
 import { AlertsService } from './alerts.service';
 import { PrismaService } from '../../prisma/prisma.service';
 import { PaginationDto } from '../../common/dto/pagination.dto';
+import { CreateAlertRuleDto, UpdateAlertRuleDto } from './dto/alerts.dto';
 export declare class AlertsController {
     private readonly alertsService;
     private readonly prisma;
@@ -49,7 +50,7 @@ export declare class AlertsController {
         } | null;
         message: string;
     }>;
-    createRule(createDto: any): Promise<{
+    createRule(createDto: CreateAlertRuleDto): Promise<{
         success: boolean;
         data: {
             description: string | null;
@@ -71,7 +72,7 @@ export declare class AlertsController {
         };
         message: string;
     }>;
-    updateRule(id: string, updateDto: any): Promise<{
+    updateRule(id: string, updateDto: UpdateAlertRuleDto): Promise<{
         success: boolean;
         data: {
             description: string | null;

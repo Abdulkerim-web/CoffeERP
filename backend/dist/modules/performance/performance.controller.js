@@ -230,7 +230,7 @@ __decorate([
 exports.PerformanceController = PerformanceController = __decorate([
     (0, swagger_1.ApiTags)('Performance'),
     (0, swagger_1.ApiBearerAuth)(),
-    (0, common_1.Controller)('api/v1/performance'),
+    (0, common_1.Controller)({ path: 'performance', version: '1' }),
     __metadata("design:paramtypes", [performance_service_1.PerformanceService])
 ], PerformanceController);
 //# sourceMappingURL=performance.controller.js.map

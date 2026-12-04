@@ -254,7 +254,7 @@ __decorate([
 exports.MfaController = MfaController = __decorate([
     (0, swagger_1.ApiTags)('MFA'),
     (0, swagger_1.ApiBearerAuth)(),
-    (0, common_1.Controller)('api/v1/mfa'),
+    (0, common_1.Controller)({ path: 'mfa', version: '1' }),
     __metadata("design:paramtypes", [mfa_service_1.MfaService])
 ], MfaController);
 //# sourceMappingURL=mfa.controller.js.map

@@ -8,7 +8,7 @@ import { Roles } from '../../common/decorators/roles.decorator';
 
 @ApiTags('Performance')
 @ApiBearerAuth()
-@Controller('api/v1/performance')
+@Controller({ path: 'performance', version: '1' })
 export class PerformanceController {
   constructor(private readonly performanceService: PerformanceService) {}
 

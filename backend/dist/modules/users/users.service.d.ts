@@ -98,5 +98,8 @@ export declare class UsersService {
         mfaTotpEnabled: boolean;
         mfaTotpSecret: string | null;
         portal_customer_id: string | null;
+        shiftId: string | null;
+        annualLeaveAllowance: number;
+        sickLeaveAllowance: number;
     }>;
 }

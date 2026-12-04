@@ -129,7 +129,8 @@ export function getNotificationTargetRoute(
   if (et === 'MATERIALPURCHASE') return '/general-materials';
   if (et === 'EXPENSERECORD') return '/expenses';
   if (et === 'PAYROLLRUN') return '/payroll';
-  if (et === 'LEAVEREQUEST') return '/hr';
+  if (et === 'LEAVEREQUEST') return '/hr?tab=leaves';
+  if (et === 'ATTENDANCECORRECTIONREQUEST') return '/hr?tab=shifts';
   if (et === 'CUSTOMERREGISTRATIONAPPLICATION') return '/customer-registrations';
 
   if (et === 'ROASTING_JOB' || et === 'ROASTING_BATCH') {

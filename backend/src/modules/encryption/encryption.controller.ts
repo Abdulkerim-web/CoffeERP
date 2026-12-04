@@ -8,7 +8,8 @@ import {
   HttpStatus,
   Logger,
 } from '@nestjs/common';
-import { UserRole } from '@prisma/client';
+import { AuditAction, UserRole } from '@prisma/client';
+import { IsIn, IsInt, IsNotEmpty, IsOptional, IsString, Max, Min } from 'class-validator';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { RolesGuard } from '../../common/guards/roles.guard';
 import { Roles } from '../../common/decorators/roles.decorator';
@@ -17,25 +18,44 @@ import { EncryptionService } from './encryption.service';
 import { AuditService } from '../audit/audit.service';
 
 class EncryptPayloadDto {
+  @IsString()
+  @IsNotEmpty()
   data: string;
+
+  @IsOptional()
+  @IsString()
   context?: string;
 }
 
 class DecryptPayloadDto {
+  @IsString()
+  @IsNotEmpty()
   ciphertext: string;
+
+  @IsOptional()
+  @IsString()
   context?: string;
 }
 
 class MaskDataDto {
+  @IsString()
+  @IsNotEmpty()
   data: string;
+
+  @IsString()
+  @IsIn(['email', 'phone', 'card', 'identifier'])
   type: 'email' | 'phone' | 'card' | 'identifier';
 }
 
 class GenerateTokenDto {
+  @IsOptional()
+  @IsInt()
+  @Min(8)
+  @Max(256)
   length?: number;
 }
 
-@Controller('api/v1/encryption')
+@Controller({ path: 'encryption', version: '1' })
 @UseGuards(JwtAuthGuard, RolesGuard)
 export class EncryptionController {
   private readonly logger = new Logger(EncryptionController.name);
@@ -61,9 +81,9 @@ export class EncryptionController {
 
       await this.auditService.log({
         userId: user.id,
-        action: 'ENCRYPT',
-        entityType: 'encryption',
-        details: JSON.stringify({
+        action: AuditAction.CREATE,
+        entityType: 'encryption:encrypt',
+        notes: JSON.stringify({
           dataLength: payload.data.length,
           context: payload.context,
         }),
@@ -100,9 +120,9 @@ export class EncryptionController {
 
       await this.auditService.log({
         userId: user.id,
-        action: 'DECRYPT',
-        entityType: 'encryption',
-        details: JSON.stringify({
+        action: AuditAction.EXPORT,
+        entityType: 'encryption:decrypt',
+        notes: JSON.stringify({
           context: payload.context,
         }),
       });
@@ -155,9 +175,9 @@ export class EncryptionController {
 
       await this.auditService.log({
         userId: user.id,
-        action: 'MASK',
-        entityType: 'encryption',
-        details: JSON.stringify({
+        action: AuditAction.UPDATE,
+        entityType: 'encryption:mask',
+        notes: JSON.stringify({
           type: payload.type,
         }),
       });
@@ -193,9 +213,9 @@ export class EncryptionController {
 
       await this.auditService.log({
         userId: user.id,
-        action: 'GENERATE_TOKEN',
-        entityType: 'encryption',
-        details: JSON.stringify({
+        action: AuditAction.CREATE,
+        entityType: 'encryption:token',
+        notes: JSON.stringify({
           tokenLength: payload.length || 32,
         }),
       });

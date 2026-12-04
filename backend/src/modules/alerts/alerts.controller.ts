@@ -5,8 +5,9 @@ import { RolesGuard } from '../../common/guards/roles.guard';
 import { Roles } from '../../common/decorators/roles.decorator';
 import { PrismaService } from '../../prisma/prisma.service';
 import { PaginationDto } from '../../common/dto/pagination.dto';
+import { CreateAlertRuleDto, UpdateAlertRuleDto } from './dto/alerts.dto';
 
-@Controller('api/v1/alerts')
+@Controller({ path: 'alerts', version: '1' })
 @UseGuards(JwtAuthGuard, RolesGuard)
 export class AlertsController {
   constructor(
@@ -44,9 +45,13 @@ export class AlertsController {
 
   @Post('rules')
   @Roles('GENERAL_MANAGER', 'OPERATIONS_MANAGER')
-  async createRule(@Body() createDto: any) {
+  async createRule(@Body() createDto: CreateAlertRuleDto) {
     const rule = await this.prisma.alertRule.create({
-      data: createDto,
+      data: {
+        ...createDto,
+        recipientRoles: createDto.recipientRoles ?? ['GENERAL_MANAGER'],
+        recipientEmails: createDto.recipientEmails ?? [],
+      },
     });
 
     return {
@@ -58,7 +63,7 @@ export class AlertsController {
 
   @Patch('rules/:id')
   @Roles('GENERAL_MANAGER', 'OPERATIONS_MANAGER')
-  async updateRule(@Param('id') id: string, @Body() updateDto: any) {
+  async updateRule(@Param('id') id: string, @Body() updateDto: UpdateAlertRuleDto) {
     const rule = await this.prisma.alertRule.update({
       where: { id },
       data: updateDto,

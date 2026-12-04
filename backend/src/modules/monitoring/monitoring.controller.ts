@@ -8,7 +8,7 @@ import { Roles } from '../../common/decorators/roles.decorator';
 
 @ApiTags('Monitoring')
 @ApiBearerAuth()
-@Controller('api/v1/monitoring')
+@Controller({ path: 'monitoring', version: '1' })
 export class MonitoringController {
   constructor(private readonly monitoringService: MonitoringService) {}
 
@@ -46,7 +46,8 @@ export class MonitoringController {
   async getMetricsHistory(
     @Query('minutes') minutes: string = '60',
   ): Promise<any> {
-    const minutesBack = Math.min(1440, Math.max(1, parseInt(minutes, 10)));
+    const parsedMinutes = parseInt(minutes, 10);
+    const minutesBack = Math.min(1440, Math.max(1, Number.isFinite(parsedMinutes) ? parsedMinutes : 60));
     const data = await this.monitoringService.getSystemMetrics(minutesBack);
 
     return {
@@ -74,7 +75,8 @@ export class MonitoringController {
   async getPerformanceSummary(
     @Query('hours') hours: string = '24',
   ): Promise<any> {
-    const hoursBack = Math.min(168, Math.max(1, parseInt(hours, 10)));
+    const parsedHours = parseInt(hours, 10);
+    const hoursBack = Math.min(168, Math.max(1, Number.isFinite(parsedHours) ? parsedHours : 24));
     const data = await this.monitoringService.getPerformanceSummary(hoursBack);
 
     return {
@@ -101,7 +103,8 @@ export class MonitoringController {
   async getErrorTrends(
     @Query('hours') hours: string = '24',
   ): Promise<any> {
-    const hoursBack = Math.min(168, Math.max(1, parseInt(hours, 10)));
+    const parsedHours = parseInt(hours, 10);
+    const hoursBack = Math.min(168, Math.max(1, Number.isFinite(parsedHours) ? parsedHours : 24));
     const data = await this.monitoringService.getErrorTrends(hoursBack);
 
     return {
@@ -129,7 +132,8 @@ export class MonitoringController {
   async getUserAnalytics(
     @Query('hours') hours: string = '24',
   ): Promise<any> {
-    const hoursBack = Math.min(168, Math.max(1, parseInt(hours, 10)));
+    const parsedHours = parseInt(hours, 10);
+    const hoursBack = Math.min(168, Math.max(1, Number.isFinite(parsedHours) ? parsedHours : 24));
     const data = await this.monitoringService.getUserAnalytics(hoursBack);
 
     return {

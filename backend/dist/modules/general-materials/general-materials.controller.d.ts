@@ -124,9 +124,9 @@ export declare class GeneralMaterialsController {
             bankAccountId: string | null;
             unitOfMeasure: string;
             submittedById: string;
+            paymentStatus: string;
             purchaseNo: string;
             supplierName: string | null;
-            paymentStatus: string;
             documentPath: string | null;
             documentName: string | null;
         }[];
@@ -180,10 +180,10 @@ export declare class GeneralMaterialsController {
             bankAccountId: string | null;
             unitOfMeasure: string;
             submittedById: string;
+            paymentStatus: string;
             purchaseNo: string;
             supplierName: string | null;
             totalCost: import("@prisma/client/runtime/library").Decimal;
-            paymentStatus: string;
             documentPath: string | null;
             documentName: string | null;
         };
@@ -236,10 +236,10 @@ export declare class GeneralMaterialsController {
             bankAccountId: string | null;
             unitOfMeasure: string;
             submittedById: string;
+            paymentStatus: string;
             purchaseNo: string;
             supplierName: string | null;
             totalCost: import("@prisma/client/runtime/library").Decimal;
-            paymentStatus: string;
             documentPath: string | null;
             documentName: string | null;
         }) | null;
@@ -266,10 +266,10 @@ export declare class GeneralMaterialsController {
             bankAccountId: string | null;
             unitOfMeasure: string;
             submittedById: string;
+            paymentStatus: string;
             purchaseNo: string;
             supplierName: string | null;
             totalCost: import("@prisma/client/runtime/library").Decimal;
-            paymentStatus: string;
             documentPath: string | null;
             documentName: string | null;
         };
@@ -296,10 +296,10 @@ export declare class GeneralMaterialsController {
             bankAccountId: string | null;
             unitOfMeasure: string;
             submittedById: string;
+            paymentStatus: string;
             purchaseNo: string;
             supplierName: string | null;
             totalCost: import("@prisma/client/runtime/library").Decimal;
-            paymentStatus: string;
             documentPath: string | null;
             documentName: string | null;
         };

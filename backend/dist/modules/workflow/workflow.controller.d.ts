@@ -1,111 +1,65 @@
-import { WorkflowService, WorkflowRule, WorkflowStep } from './workflow.service';
 import { AuditService } from '../audit/audit.service';
+import { CreateWorkflowDto, TriggerWorkflowDto, UpdateWorkflowDto } from './dto/workflow.dto';
+import { WorkflowRule, WorkflowService } from './workflow.service';
 export declare class WorkflowController {
     private readonly workflowService;
     private readonly auditService;
     private readonly logger;
     constructor(workflowService: WorkflowService, auditService: AuditService);
-    getWorkflows(user?: any): Promise<{
+    getWorkflows(): Promise<{
         success: boolean;
         data: {
             workflows: WorkflowRule[];
             total: number;
         };
         message: string;
-        error?: undefined;
-    } | {
-        success: boolean;
-        error: string;
-        message: string;
-        data?: undefined;
-    }>;
-    getWorkflow(id: string, user?: any): Promise<{
-        success: boolean;
-        error: string;
-        message: string;
-        data?: undefined;
-    } | {
-        success: boolean;
-        data: WorkflowRule;
-        message: string;
-        error?: undefined;
-    }>;
-    createWorkflow(body: {
-        id: string;
-        name: string;
-        trigger: string;
-        condition?: any;
-        steps: WorkflowStep[];
-    }, user?: any): Promise<{
-        success: boolean;
-        data: WorkflowRule;
-        message: string;
-        error?: undefined;
-    } | {
-        success: boolean;
-        error: string;
-        message: string;
-        data?: undefined;
-    }>;
-    updateWorkflow(id: string, updates: Partial<WorkflowRule>, user?: any): Promise<{
-        success: boolean;
-        error: string;
-        message: string;
-        data?: undefined;
-    } | {
-        success: boolean;
-        data: WorkflowRule;
-        message: string;
-        error?: undefined;
-    }>;
-    deleteWorkflow(id: string, user?: any): Promise<{
-        success: boolean;
-        error: string;
-        message: string;
-    } | {
-        success: boolean;
-        message: string;
-        error?: undefined;
-    }>;
-    getWorkflowsByTrigger(trigger: string): Promise<{
-        success: boolean;
-        data: {
-            trigger: string;
-            workflows: WorkflowRule[];
-            total: number;
-        };
-        message: string;
-        error?: undefined;
-    } | {
-        success: boolean;
-        error: string;
-        message: string;
-        data?: undefined;
-    }>;
-    getExecutionHistory(user?: any): Promise<{
-        success: boolean;
-        data: {
-            executions: any[];
-            total: number;
-        };
-        message: string;
-        error?: undefined;
-    } | {
-        success: boolean;
-        error: string;
-        message: string;
-        data?: undefined;
     }>;
     getAvailableTemplates(): Promise<{
         success: boolean;
         data: {
-            templates: {
+            templates: ({
                 id: string;
                 name: string;
                 description: string;
                 trigger: string;
                 icon: string;
-            }[];
+                steps: ({
+                    id: string;
+                    name: string;
+                    action: string;
+                    params?: undefined;
+                } | {
+                    id: string;
+                    name: string;
+                    action: string;
+                    params: {
+                        recipient: string;
+                    };
+                })[];
+            } | {
+                id: string;
+                name: string;
+                description: string;
+                trigger: string;
+                icon: string;
+                steps: ({
+                    id: string;
+                    name: string;
+                    action: string;
+                    params: {
+                        priority: string;
+                        recipient?: undefined;
+                    };
+                } | {
+                    id: string;
+                    name: string;
+                    action: string;
+                    params: {
+                        recipient: string;
+                        priority?: undefined;
+                    };
+                })[];
+            })[];
         };
         message: string;
     }>;
@@ -118,11 +72,66 @@ export declare class WorkflowController {
             triggerCounts: Record<string, number>;
         };
         message: string;
-        error?: undefined;
-    } | {
+    }>;
+    getExecutionHistory(): Promise<{
         success: boolean;
-        error: string;
+        data: {
+            executions: ({
+                users: {
+                    name: string;
+                } | null;
+            } & {
+                id: string;
+                createdAt: Date;
+                notes: string | null;
+                userId: string | null;
+                ipAddress: string | null;
+                userAgent: string | null;
+                action: import(".prisma/client").$Enums.AuditAction;
+                entityType: string;
+                entityId: string | null;
+                entityNo: string | null;
+                oldValues: import("@prisma/client/runtime/library").JsonValue | null;
+                newValues: import("@prisma/client/runtime/library").JsonValue | null;
+            })[];
+            total: number;
+        };
         message: string;
-        data?: undefined;
+    }>;
+    getWorkflowsByTrigger(trigger: string): Promise<{
+        success: boolean;
+        data: {
+            trigger: string;
+            workflows: WorkflowRule[];
+            total: number;
+        };
+        message: string;
+    }>;
+    getWorkflow(id: string): Promise<{
+        success: boolean;
+        data: WorkflowRule;
+        message: string;
+    }>;
+    createWorkflow(body: CreateWorkflowDto, userId?: string): Promise<{
+        success: boolean;
+        data: WorkflowRule;
+        message: string;
+    }>;
+    triggerWorkflow(trigger: string, body: TriggerWorkflowDto, userId?: string): Promise<{
+        success: boolean;
+        data: {
+            trigger: string;
+            executed: boolean;
+        };
+        message: string;
+    }>;
+    updateWorkflow(id: string, updates: UpdateWorkflowDto, userId?: string): Promise<{
+        success: boolean;
+        data: WorkflowRule;
+        message: string;
+    }>;
+    deleteWorkflow(id: string, userId?: string): Promise<{
+        success: boolean;
+        message: string;
     }>;
 }

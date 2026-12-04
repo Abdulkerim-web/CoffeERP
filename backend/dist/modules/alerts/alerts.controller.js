@@ -21,6 +21,7 @@ const roles_guard_1 = require("../../common/guards/roles.guard");
 const roles_decorator_1 = require("../../common/decorators/roles.decorator");
 const prisma_service_1 = require("../../prisma/prisma.service");
 const pagination_dto_1 = require("../../common/dto/pagination.dto");
+const alerts_dto_1 = require("./dto/alerts.dto");
 let AlertsController = class AlertsController {
     constructor(alertsService, prisma) {
         this.alertsService = alertsService;
@@ -48,7 +49,11 @@ let AlertsController = class AlertsController {
     }
     async createRule(createDto) {
         const rule = await this.prisma.alertRule.create({
-            data: createDto,
+            data: {
+                ...createDto,
+                recipientRoles: createDto.recipientRoles ?? ['GENERAL_MANAGER'],
+                recipientEmails: createDto.recipientEmails ?? [],
+            },
         });
         return {
             success: true,
@@ -146,7 +151,7 @@ __decorate([
     openapi.ApiResponse({ status: 201 }),
     __param(0, (0, common_1.Body)()),
     __metadata("design:type", Function),
-    __metadata("design:paramtypes", [Object]),
+    __metadata("design:paramtypes", [alerts_dto_1.CreateAlertRuleDto]),
     __metadata("design:returntype", Promise)
 ], AlertsController.prototype, "createRule", null);
 __decorate([
@@ -156,7 +161,7 @@ __decorate([
     __param(0, (0, common_1.Param)('id')),
     __param(1, (0, common_1.Body)()),
     __metadata("design:type", Function),
-    __metadata("design:paramtypes", [String, Object]),
+    __metadata("design:paramtypes", [String, alerts_dto_1.UpdateAlertRuleDto]),
     __metadata("design:returntype", Promise)
 ], AlertsController.prototype, "updateRule", null);
 __decorate([
@@ -202,7 +207,7 @@ __decorate([
     __metadata("design:returntype", Promise)
 ], AlertsController.prototype, "triggerMaintenanceCheck", null);
 exports.AlertsController = AlertsController = __decorate([
-    (0, common_1.Controller)('api/v1/alerts'),
+    (0, common_1.Controller)({ path: 'alerts', version: '1' }),
     (0, common_1.UseGuards)(jwt_auth_guard_1.JwtAuthGuard, roles_guard_1.RolesGuard),
     __metadata("design:paramtypes", [alerts_service_1.AlertsService,
         prisma_service_1.PrismaService])

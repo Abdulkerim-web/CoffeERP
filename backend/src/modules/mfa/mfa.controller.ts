@@ -7,7 +7,7 @@ import { CurrentUser } from '../../common/decorators/current-user.decorator';
 
 @ApiTags('MFA')
 @ApiBearerAuth()
-@Controller('api/v1/mfa')
+@Controller({ path: 'mfa', version: '1' })
 export class MfaController {
   constructor(private readonly mfaService: MfaService) {}
 
